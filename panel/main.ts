@@ -11,9 +11,10 @@
 //    sandboxed), so frames cannot be DOM-fitted from here. Each frame gets
 //    a small reporter script that postMessages its height and forwards
 //    wheel/key scrolling to this panel.
-import { connectHost } from "@openchamber/sdk";
+import { connectHost, createFileSaveTracker, type FileEditorDocument } from "@openchamber/sdk";
 import { applyHostReady } from "@openchamber/sdk/ui";
 import { renderAnchorHtml } from "./anchor";
+import { scanTemplates, TEMPLATE_SUFFIX, type TemplateFile, type TemplateFolder } from "./templateTree";
 
 const SHARE_PAGE_DATA_ID = "oc-share-page";
 const SHARE_PAGE_ROOT_ID = "oc-share-root";
@@ -128,10 +129,41 @@ function buildShareRendererDocument(page: { ui: string; title: string; expectAns
 const srcEl = document.getElementById("src") as HTMLTextAreaElement;
 const statusEl = document.getElementById("status") as HTMLElement;
 const framesEl = document.getElementById("frames") as HTMLElement;
-const tabSourceBtn = document.getElementById("tab-source") as HTMLButtonElement;
-const tabPreviewBtn = document.getElementById("tab-preview") as HTMLButtonElement;
+const toggleExplorerBtn = document.getElementById("toggle-explorer") as HTMLButtonElement;
+const viewPreviewBtn = document.getElementById("view-preview") as HTMLButtonElement;
+const viewEditBtn = document.getElementById("view-edit") as HTMLButtonElement;
+const explorerEl = document.getElementById("explorer") as HTMLElement;
 const panelSource = document.getElementById("panel-source") as HTMLElement;
 const panelPreview = document.getElementById("panel-preview") as HTMLElement;
+const loadedPathEl = document.getElementById("loaded-path") as HTMLButtonElement;
+const saveBtn = document.getElementById("save") as HTMLButtonElement;
+const templateTreeEl = document.getElementById("template-tree") as HTMLElement;
+const templatesStatusEl = document.getElementById("templates-status") as HTMLElement;
+const templateSearchEl = document.getElementById("template-search") as HTMLInputElement;
+
+// Path of the file the source was loaded from (explorer or Files
+// action), or null for pasted/standalone text. Save-back only exists when
+// this is set; it is cleared when the project directory changes so edits
+// can never be written into a different project.
+let loadedPath: string | null = null;
+let currentDirectory: string | null = null;
+
+// File-editor surface (host Files opened a *.template.md with our entry):
+// the host owns the tree, path header, tabs, and saving there, so the
+// explorer and panel save chrome hide; edits are reported back through the
+// save tracker instead of host.writeFile.
+let isFileSurface = false;
+let fileSurfaceRegistered = false;
+let fileReadOnly = false;
+let fileTracker: ReturnType<typeof createFileSaveTracker> | null = null;
+function contentVersion(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return text.length + ":" + (hash >>> 0).toString(36);
+}
 
 let bundle: string | null = null;
 let timer: number | null = null;
@@ -150,12 +182,13 @@ function setStatus(msg: string, isError?: boolean): void {
   }
 }
 
-function setTab(which: "source" | "preview", skipRender?: boolean): void {
+type ViewName = "source" | "preview";
+let currentView: ViewName = "source";
+function setView(which: ViewName, skipRender?: boolean): void {
+  currentView = which;
   const preview = which === "preview";
-  tabSourceBtn.setAttribute("aria-pressed", String(!preview));
-  tabSourceBtn.setAttribute("aria-selected", String(!preview));
-  tabPreviewBtn.setAttribute("aria-pressed", String(preview));
-  tabPreviewBtn.setAttribute("aria-selected", String(preview));
+  viewPreviewBtn.setAttribute("aria-pressed", String(preview));
+  viewEditBtn.setAttribute("aria-pressed", String(!preview));
   panelSource.hidden = preview;
   panelPreview.hidden = !preview;
   if (preview) {
@@ -163,13 +196,26 @@ function setTab(which: "source" | "preview", skipRender?: boolean): void {
   }
   if (preview && !skipRender) render();
 }
-function showPreview(): void { setTab("preview", true); render(true); }
-tabSourceBtn.addEventListener("click", () => setTab("source", true));
-tabPreviewBtn.addEventListener("click", () => setTab("preview"));
+function showPreview(): void { setView("preview", true); render(true); }
+viewPreviewBtn.addEventListener("click", () => setView("preview"));
+viewEditBtn.addEventListener("click", () => setView("source", true));
+
+// Explorer (Files-style side tree): open by default on wide panels, closed
+// on narrow ones; picking a file on a narrow panel closes it again.
+let explorerOpen = !(window.matchMedia && window.matchMedia("(max-width: 500px)").matches);
+function setExplorerOpen(open: boolean): void {
+  explorerOpen = open;
+  explorerEl.hidden = !open;
+  toggleExplorerBtn.setAttribute("aria-pressed", String(open));
+  if (open) void refreshTemplates(false);
+}
+toggleExplorerBtn.addEventListener("click", () => setExplorerOpen(!explorerOpen));
 document.addEventListener("keydown", (e) => {
   if (!(e.ctrlKey || e.metaKey)) return;
-  if (e.key === "1") { e.preventDefault(); setTab("source", true); }
-  else if (e.key === "2") { e.preventDefault(); setTab("preview"); }
+  if (e.key === "1") { e.preventDefault(); setView("source", true); }
+  else if (e.key === "2") { e.preventDefault(); setView("preview"); }
+  else if (e.key === "3") { e.preventDefault(); setExplorerOpen(!explorerOpen); }
+  else if ((e.key === "s" || e.key === "S") && loadedPath && !isFileSurface) { e.preventDefault(); void saveLoadedFile(); }
 });
 
 // --- scrolling: panel keydown + frame postMessage forwards --------------------
@@ -516,15 +562,24 @@ function scheduleRender(): void {
 }
 
 document.getElementById("render")!.addEventListener("click", showPreview);
-srcEl.addEventListener("input", scheduleRender);
+function reportFileEdit(): void {
+  if (isFileSurface && fileTracker && host && !fileReadOnly) {
+    host.reportFileChange(fileTracker.observe(contentVersion(srcEl.value)));
+  }
+}
+srcEl.addEventListener("input", () => {
+  scheduleRender();
+  reportFileEdit();
+});
 srcEl.addEventListener("paste", () => { dirty = true; });
 srcEl.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); showPreview(); }
-  if (e.key === "Tab") {
+  if (e.key === "Tab" && !srcEl.readOnly) {
     e.preventDefault();
     const s = srcEl.selectionStart;
     srcEl.setRangeText("  ", s, srcEl.selectionEnd, "end");
     scheduleRender();
+    reportFileEdit();
   }
 });
 document.getElementById("copy")!.addEventListener("click", () => {
@@ -543,6 +598,228 @@ document.getElementById("download")!.addEventListener("click", () => {
 });
 window.addEventListener("resize", () => { /* frame heights arrive by postMessage */ });
 
+// --- file-backed source: load / save-back -------------------------------------
+// Guest paths must use "/" (the host rejects backslashes), so normalise any
+// Windows-style path an item carries before handing it to the host.
+function normalizeGuestPath(path: string): string {
+  return path.replace(/\\/g, "/");
+}
+function errorText(e: unknown): string {
+  if (e instanceof Error) {
+    const code = (e as { code?: unknown }).code;
+    return typeof code === "string" && code ? code + ": " + e.message : e.message;
+  }
+  return String(e);
+}
+// Loaded paths may be absolute (Files action items carry the full host
+// path) while tree paths are project-relative, so match by suffix too.
+function isLoadedFile(path: string): boolean {
+  return loadedPath !== null && (loadedPath === path || loadedPath.endsWith("/" + path));
+}
+function setLoadedPath(path: string | null): void {
+  loadedPath = path;
+  loadedPathEl.textContent = path ?? "";
+  loadedPathEl.title = path ?? "";
+  // In the file-editor surface the host shows the path and owns saving.
+  loadedPathEl.hidden = !path || isFileSurface;
+  saveBtn.hidden = !path || isFileSurface;
+  templateTreeEl.querySelectorAll("button.tree-file").forEach((b) => {
+    b.setAttribute("aria-current", String(!!b.dataset.path && isLoadedFile(b.dataset.path)));
+  });
+}
+async function loadFileIntoPanel(rawPath: string): Promise<void> {
+  const path = normalizeGuestPath(rawPath);
+  if (!host) { setStatus("Files need the OpenChamber host; this preview has none.", true); return; }
+  try {
+    const result = await host.readFile(path);
+    srcEl.value = result.content;
+    setLoadedPath(path);
+    dirty = true;
+    if (window.matchMedia && window.matchMedia("(max-width: 500px)").matches) setExplorerOpen(false);
+    showPreview();
+  } catch (e) {
+    setStatus("Could not read " + path + ": " + errorText(e), true);
+  }
+}
+async function saveLoadedFile(): Promise<void> {
+  if (!host || !loadedPath || isFileSurface) return;
+  try {
+    await host.writeFile(loadedPath, srcEl.value);
+    setStatus("Saved " + loadedPath + ".");
+  } catch (e) {
+    setStatus("Save failed for " + loadedPath + ": " + errorText(e), true);
+  }
+}
+saveBtn.addEventListener("click", () => { void saveLoadedFile(); });
+loadedPathEl.addEventListener("click", () => {
+  if (!loadedPath) return;
+  const done = () => setStatus("Path copied.");
+  if (host?.writeClipboard) host.writeClipboard(loadedPath).then(done, () => setStatus("Could not copy the path.", true));
+  else if (navigator.clipboard?.writeText) navigator.clipboard.writeText(loadedPath).then(done, () => setStatus("Could not copy the path.", true));
+});
+
+// --- file-editor surface (host Files) ------------------------------------------
+// Same entry as the panel; ctx.surface === "file" tells us the host mounted
+// us as the *.template.md editor. The host keeps the file: it hands us the
+// text, asks for snapshots on save/handoff, and owns writing, line endings,
+// autosave, and reloads on external change (per SDK API.md).
+function enterFileSurface(): void {
+  isFileSurface = true;
+  document.body.classList.add("oc-file-surface");
+  toggleExplorerBtn.hidden = true;
+  setExplorerOpen(false);
+  setLoadedPath(loadedPath);
+  if (fileSurfaceRegistered || !host) return;
+  fileSurfaceRegistered = true;
+  host.onFileOpen((doc) => {
+    if (doc.encoding !== "text") { host!.reportFileUnsupported(); return; }
+    fileReadOnly = doc.readOnly;
+    srcEl.readOnly = doc.readOnly;
+    fileTracker = createFileSaveTracker(contentVersion(doc.content));
+    srcEl.value = doc.content;
+    setLoadedPath(normalizeGuestPath(doc.path));
+    dirty = true;
+    showPreview();
+  });
+  host.onFileSnapshot(() => ({ content: srcEl.value, version: contentVersion(srcEl.value) }));
+  host.onFileSaved((version) => {
+    if (!fileTracker) return;
+    const stillDirty = fileTracker.markSaved(version);
+    host!.reportFileChange({ dirty: stillDirty, edited: false });
+  });
+}
+
+// --- Template explorer ---------------------------------------------------------
+let templatesScannedFor: string | null = null;
+let templatesScanning = false;
+let lastScan: { rootFiles: TemplateFile[]; folders: TemplateFolder[] } | null = null;
+
+function setTemplatesMessage(text: string | null): void {
+  templatesStatusEl.textContent = text ?? "";
+  templatesStatusEl.hidden = !text;
+}
+function templateFileButton(file: TemplateFile): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "tree-file";
+  btn.textContent = file.name;
+  btn.dataset.path = file.path;
+  btn.title = file.path;
+  btn.setAttribute("aria-current", String(isLoadedFile(file.path)));
+  btn.addEventListener("click", () => { void loadFileIntoPanel(file.path); });
+  return btn;
+}
+function folderListItem(folder: TemplateFolder): HTMLLIElement {
+  const li = document.createElement("li");
+  const ul = document.createElement("ul");
+  const label = document.createElement("button");
+  label.type = "button";
+  label.className = "tree-folder";
+  label.setAttribute("aria-expanded", "true");
+  const chevron = document.createElement("span");
+  chevron.className = "tree-chevron";
+  chevron.textContent = "▾";
+  label.appendChild(chevron);
+  label.appendChild(document.createTextNode(folder.name));
+  label.addEventListener("click", () => {
+    const expanded = label.getAttribute("aria-expanded") !== "false";
+    label.setAttribute("aria-expanded", String(!expanded));
+    chevron.textContent = expanded ? "▸" : "▾";
+    ul.hidden = expanded;
+  });
+  li.appendChild(label);
+  folder.files.forEach((f) => {
+    const item = document.createElement("li");
+    item.appendChild(templateFileButton(f));
+    ul.appendChild(item);
+  });
+  folder.folders.forEach((sub) => ul.appendChild(folderListItem(sub)));
+  li.appendChild(ul);
+  return li;
+}
+function renderTemplateTree(rootFiles: TemplateFile[], folders: TemplateFolder[], emptyText: string | null = "No *.template.md files found in this project. Name a file e.g. reply.template.md, then Refresh."): void {
+  templateTreeEl.textContent = "";
+  if (!rootFiles.length && !folders.length) {
+    if (emptyText) {
+      const empty = document.createElement("p");
+      empty.className = "tree-empty";
+      empty.textContent = emptyText;
+      templateTreeEl.appendChild(empty);
+    }
+    return;
+  }
+  const ul = document.createElement("ul");
+  rootFiles.forEach((f) => {
+    const item = document.createElement("li");
+    item.appendChild(templateFileButton(f));
+    ul.appendChild(item);
+  });
+  folders.forEach((folder) => ul.appendChild(folderListItem(folder)));
+  templateTreeEl.appendChild(ul);
+}
+// In-memory explorer search: keep files whose name/path matches, plus the
+// folder chain containing them (a matching folder name keeps its subtree).
+function filterFolder(folder: TemplateFolder, q: string): TemplateFolder | null {
+  if (folder.name.toLowerCase().includes(q)) return folder;
+  const files = folder.files.filter((f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q));
+  const folders: TemplateFolder[] = [];
+  folder.folders.forEach((sub) => {
+    const kept = filterFolder(sub, q);
+    if (kept) folders.push(kept);
+  });
+  if (!files.length && !folders.length) return null;
+  return { name: folder.name, path: folder.path, files, folders };
+}
+function renderFilteredTemplates(): void {
+  if (!lastScan) return;
+  const q = templateSearchEl.value.trim().toLowerCase();
+  if (!q) { renderTemplateTree(lastScan.rootFiles, lastScan.folders); return; }
+  const rootFiles = lastScan.rootFiles.filter((f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q));
+  const folders: TemplateFolder[] = [];
+  lastScan.folders.forEach((folder) => {
+    const kept = filterFolder(folder, q);
+    if (kept) folders.push(kept);
+  });
+  renderTemplateTree(rootFiles, folders, "No templates match “" + templateSearchEl.value.trim() + "”.");
+}
+templateSearchEl.addEventListener("input", renderFilteredTemplates);
+async function refreshTemplates(force: boolean): Promise<void> {
+  if (templatesScanning) return;
+  if (!host) {
+    lastScan = null;
+    renderTemplateTree([], [], null);
+    setTemplatesMessage("Templates need the OpenChamber host; this preview has none.");
+    return;
+  }
+  if (currentDirectory === null) {
+    lastScan = null;
+    renderTemplateTree([], [], null);
+    setTemplatesMessage("No project is open. Open a project, then Refresh to look for *.template.md files.");
+    return;
+  }
+  if (!force && templatesScannedFor === currentDirectory) return;
+  templatesScanning = true;
+  setTemplatesMessage("Scanning the project for *.template.md files…");
+  try {
+    // Project-scope paths: "." is the project root on the host, whatever
+    // string form ctx.directory takes, so the walk never depends on it.
+    const scan = await scanTemplates((path) => host!.listDir(path));
+    templatesScannedFor = currentDirectory;
+    lastScan = scan;
+    renderFilteredTemplates();
+    setTemplatesMessage(scan.truncated
+      ? "Scan stopped early (" + scan.scannedFolders + " folders reached the scan limits); showing what was found."
+      : null);
+  } catch (e) {
+    lastScan = null;
+    renderTemplateTree([], [], null);
+    setTemplatesMessage("Could not list templates: " + errorText(e) + ". Allow the files capability for this extension, then Refresh.");
+  } finally {
+    templatesScanning = false;
+  }
+}
+document.getElementById("templates-refresh")!.addEventListener("click", () => { void refreshTemplates(true); });
+
 // --- host connection ----------------------------------------------------------
 let host: ReturnType<typeof connectHost> | null = null;
 try {
@@ -552,18 +829,51 @@ try {
 }
 if (host) {
   host.onReady((ctx) => {
+    if (ctx?.surface === "file") enterFileSurface();
     try { applyHostReady(ctx, document.documentElement); } catch (e) { /* older snapshot */ }
     const prevCss = tokenCssText();
     const prevMode = hostMode;
     if (ctx?.theme?.mode === "light" || ctx?.theme?.mode === "dark") hostMode = ctx.theme.mode;
     if (ctx?.theme?.tokens) hostTokens = ctx.theme.tokens as Tokens;
+    if (typeof ctx?.directory === "string" || ctx?.directory === null) {
+      const prevDirectory = currentDirectory;
+      currentDirectory = ctx.directory;
+      // The boot-time scan ran before the directory arrived; scan now that
+      // it is known (only the first ready wins this, later switches come
+      // through onDirectory).
+      if (ctx.directory !== prevDirectory && ctx.directory !== null && explorerOpen) void refreshTemplates(false);
+    }
     // Theme changed under an already-rendered preview: rebuild frames so
     // their injected token styles follow the new host theme.
     if (bundle && hasRendered && (prevMode !== hostMode || prevCss !== tokenCssText())) render(true);
   });
+  host.onDirectory((directory) => {
+    const changed = directory !== currentDirectory;
+    currentDirectory = directory;
+    if (changed) {
+      // The loaded file belonged to the previous project; keep its text as
+      // standalone source rather than risk saving it into the new project.
+      setLoadedPath(null);
+      templatesScannedFor = null;
+      lastScan = null;
+      if (explorerOpen) void refreshTemplates(false);
+    }
+  });
+  host.onItem((item) => {
+    if (item?.kind === "file" && !item.isDirectory) {
+      const path = normalizeGuestPath(item.path);
+      // onItem replays on ready/directory updates; only load a new file so
+      // an edit in progress is never wiped by a re-delivered item.
+      if (path !== loadedPath) void loadFileIntoPanel(path);
+    }
+  });
 }
 
 // --- boot ---------------------------------------------------------------------
+// Apply the initial explorer state without scanning yet: the first ready
+// either scans (panel surface, explorer open) or hides it (file surface).
+explorerEl.hidden = !explorerOpen;
+toggleExplorerBtn.setAttribute("aria-pressed", String(explorerOpen));
 srcEl.value = STARTER;
 fetch("share-document.js")
   .then((r) => {

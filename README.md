@@ -18,9 +18,27 @@ Lesson authors can test a lesson block before a student sees it.
 You can also test a normal model response.
 Copy or download the corrected text after the test.
 
+# Templates in Files
+
+Name a template file with the suffix `.template.md`.
+Example: `reply.template.md`, `lesson.template.md`.
+The file is normal Markdown in every other tool.
+
+Open a `.template.md` file in Files.
+OpenChamber shows the OpenUI Designer preview in place of its own preview.
+Use the Preview button in the panel to switch between the preview and the source text.
+Edit the source and save with Cmd/Ctrl+S, or let auto-save save for you.
+Use the eye button at the top of Files to switch to the host source view.
+Your edits move with you.
+
+The panel also has a template explorer.
+It lists only `.template.md` files and the folders that contain them.
+Use a file's More actions menu in Files, and select Preview in OpenUI Designer, to open the file in the panel.
+
 ## Contents
 
 - [Why?](#why)
+- [Templates in Files](#templates-in-files)
 - [Installation](#installation)
 - [License](#license)
 

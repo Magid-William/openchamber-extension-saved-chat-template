@@ -1,70 +1,72 @@
 # OpenUI Designer
 
-An [OpenChamber](https://openchamber.dev) extension panel for prototyping
-OpenUI responses. Paste either:
+OpenUI Designer shows a preview of OpenUI text in OpenChamber.
+You give text to the panel. The panel shows the result.
 
-- a lone `openui-lang` program (`root = Stack([...])`), rendered as-is, or
-- a full Markdown model response — Markdown text, ```` ```openui-lang ````
-  blocks, ```` ```anchorhtml ```` diagrams and a raw-HTML unit-progress
-  header woven together the way chat renders them — merged into one
-  preview that reads like the real reply.
+![OpenUI Designer shows a lesson preview](docs/preview.png)
 
-Previews are rendered by OpenChamber's own share renderer inside
-height-fitted frames, themed from your current OpenChamber theme (light or
-dark, custom themes included): surface, text, border, primary and status
-colors come from the host theme tokens the SDK sends your panel.
+# Why?
 
-## Install
+An agent can write an OpenUI block as text.
+Text alone does not show the final layout.
+You must use the text first to see errors in layout or in content.
+This panel shows the result in OpenChamber.
+You paste a program or a response in the panel.
+The panel shows the blocks and diagrams as in chat.
+You can fix the text and see the new result at once.
+Lesson authors can test a lesson block before a student sees it.
+You can also test a normal model response.
+Copy or download the corrected text after the test.
 
-In OpenChamber: **Settings → Extensions → Add**, then choose this folder
-(local install) — or add the https git/zip link to this repository once it
-is published. The extension needs no capabilities: it never reads files,
-sends prompts, or touches the network.
+## Contents
 
-## Develop
+- [Why?](#why)
+- [Installation](#installation)
+- [License](#license)
 
-```bash
-npm install
-npm run build   # esbuild: panel/main.ts -> panel/main.js (single IIFE)
-npm run check   # openchamber-guest-check against ./package.json
+# Installation
+
+## For a person
+
+1. Open OpenChamber.
+2. Open Settings.
+3. Select Extensions.
+4. Select Add.
+5. Enter this git address: `https://github.com/Magid-William/openui-designer.git`
+6. Confirm the install.
+7. Select the OpenUI Designer icon to open the panel.
+
+You can also use a local folder.
+Clone the repository to get the folder.
+Then select the folder in step 4.
+
+## For an agent
+
+Copy the text below. Give the text to your agent.
+
+```text
+Install the OpenChamber extension OpenUI Designer.
+Repository: https://github.com/Magid-William/openui-designer.git
+Local path: ~/Projects/openui-designer
+
+Do these steps:
+1. Clone the repository if the local path does not exist.
+2. Go to the local path.
+3. Run: npm install
+4. Run: npm run build
+5. Open Settings, then Extensions, then Add in OpenChamber.
+6. Select the local path as the extension folder.
+7. Open the panel. Confirm that you see the starter preview.
+
+If you cannot operate the app interface, stop at step 4.
+Ask the user to do steps 5 to 7.
+Do not delete user files.
 ```
 
-`panel/main.js` is built, not hand-written — rebuild after editing
-`panel/main.ts` or `panel/anchor.ts`, then reload the panel in
-OpenChamber. Local folder installs run from your folder, so edit → rebuild
-→ reload is the whole loop. Bump `version` in `package.json` to ship an
-update to git installs.
+# License
 
-## How it renders
-
-- The panel is a guest frame (SDK `connectHost` + `applyHostReady`).
-  `panel/index.html` is the page, `panel/main.js` the bundled script,
-  `panel/share-document.js` the vendored renderer (see attribution).
-- Each preview frame is a `srcdoc` document built like a shared page:
-  data script carrying the program, then the share bundle, then a small
-  reporter script. Because guest frames are sandboxed and cross-origin,
-  frames postMessage their height and forward wheel/keyboard scrolling to
-  the panel instead of being DOM-fitted.
-- Response mode segments Markdown, OpenUI blocks and anchors like chat
-  rendering; consecutive non-anchor segments merge into one native `Stack`
-  program. The Aula lesson template's `unit-progress` header (raw HTML the
-  chat renderer never draws) is translated to the native construct: a
-  progress `Card` with a status `Badge` (which renders its own dot) and
-  the progress bars inside it.
-- ```` ```anchorhtml ```` fences (`{"anchor": {...}, "view": {...}}`) are
-  rendered by the ported deterministic anchor renderer (`panel/anchor.ts`,
-  from Aula-Chat's `src/tutor/anchor-html.mjs`) into their own frames.
-  ```` ```tinyjs ```` fences are wiring only and are not run in preview.
-
-Known limitation: chart/series colors inside rendered blocks come from the
-vendored share renderer's built-in light/dark palettes, because the host
-sends guests semantic theme tokens, not the full per-theme series palette.
-Surfaces, text and status colors do follow your theme.
-
-## Attribution
-
-`panel/share-document.js` is the prebuilt share renderer from
-`@openchamber/web` 2.12.1 (OpenChamber, © Bohdan Triapitsyn, MIT License),
-vendored unmodified so previews match chat rendering exactly. The anchor
-renderer and designer segmentation logic were written in the Aula-Chat
-project.
+You may use this project under the MIT License.
+See the LICENSE file for the full text.
+The file `panel/share-document.js` comes from the OpenChamber project.
+Bohdan Triapitsyn holds the copyright for that file.
+The MIT License also applies to that file.

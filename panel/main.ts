@@ -1,0 +1,579 @@
+// OpenUI Designer guest panel: edit any openui-lang program (or a full
+// Markdown model response) and preview it rendered by OpenChamber's OWN
+// share renderer, vendored as panel/share-document.js.
+//
+// This is a port of the Aula-Chat designer prototype to the guest model:
+//  - No build-time bundle copying/patching and no preferences.json reads.
+//    The host's current theme arrives via the SDK (`onReady`); tokens are
+//    mapped onto the CSS variable names the share bundle expects and are
+//    injected into each preview frame's <head> as part of its srcdoc.
+//  - Nested preview frames are cross-origin (the guest panel itself is
+//    sandboxed), so frames cannot be DOM-fitted from here. Each frame gets
+//    a small reporter script that postMessages its height and forwards
+//    wheel/key scrolling to this panel.
+import { connectHost } from "@openchamber/sdk";
+import { applyHostReady } from "@openchamber/sdk/ui";
+import { renderAnchorHtml } from "./anchor";
+
+const SHARE_PAGE_DATA_ID = "oc-share-page";
+const SHARE_PAGE_ROOT_ID = "oc-share-root";
+const PAGE_TITLE = "OpenUI designer preview";
+const STARTER = 'root = Stack([card])\ncard = Card("Hello", [Text("Edit me, then switch to Preview.")])\n';
+
+function escapeHtml(v: unknown): string {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function inlineScriptText(code: string): string {
+  return code.replace(/<(\/script|!--)/gi, "\\x3C$1");
+}
+
+// --- host theme (guest tokens -> share-bundle variable names) ---------------
+type Tokens = Record<string, string>;
+let hostTokens: Tokens | null = null;
+let hostMode: "dark" | "light" = "dark";
+
+const TOKEN_VAR_MAP: Array<[string, string]> = [
+  ["--background", "background"],
+  ["--foreground", "foreground"],
+  ["--card", "elevated"],
+  ["--card-foreground", "elevatedForeground"],
+  ["--muted", "mutedSurface"],
+  ["--muted-foreground", "muted"],
+  ["--border", "border"],
+  ["--primary", "primary"],
+  ["--primary-foreground", "primaryForeground"],
+  ["--destructive", "error"],
+  ["--warning", "warning"],
+  ["--success", "success"],
+  ["--info", "info"],
+  ["--status-success", "success"],
+  ["--status-warning", "warning"],
+  ["--status-error", "error"],
+  ["--status-info", "info"],
+  ["--primary-text", "primaryText"],
+  ["--success-text", "successText"],
+  ["--warning-text", "warningText"],
+  ["--error-text", "errorText"],
+  ["--info-text", "infoText"],
+  ["--radius", "radius"],
+  ["--font-sans", "font"],
+  ["--font-mono", "mono"],
+];
+
+function safeCssValue(v: string): string {
+  return v.replace(/[<>{};]/g, "").trim();
+}
+
+function tokenCssText(): string {
+  if (!hostTokens) return "";
+  const parts: string[] = [];
+  for (const [name, key] of TOKEN_VAR_MAP) {
+    const v = hostTokens[key];
+    // !important: the bundle sets its palette variables as INLINE styles on
+    // <html> at runtime, which beat any stylesheet rule; author !important
+    // declarations are the one cascade level above inline non-important.
+    if (typeof v === "string" && v.trim()) parts.push(name + ":" + safeCssValue(v) + "!important");
+  }
+  return parts.join(";");
+}
+
+// The share bundle picks its built-in light/dark theme by
+// matchMedia('(prefers-color-scheme: dark)'); answer that one query with the
+// host mode so its JS theme/classes follow the host selection.
+function hostVariantStub(): string {
+  const dark = hostMode === "dark";
+  return "<script>(function(){var dark=" + dark + ",orig=window.matchMedia.bind(window);window.matchMedia=function(q){if(q&&q.indexOf('prefers-color-scheme')>=0)return{matches:dark,media:q,onchange:null,addEventListener:function(){},removeEventListener:function(){},addListener:function(){},removeListener:function(){}};return orig(q)}})();<\/script>";
+}
+
+// Injected into every preview frame: report height changes and forward
+// wheel/key scrolling to the designer panel (frames are cross-origin, so
+// the panel cannot attach listeners inside them).
+const FRAME_REPORTER =
+  "(function(){var lastH=0;" +
+  "function report(){var root=document.getElementById('oc-share-root')||document.querySelector('.oc-anchor');var h=0;if(root&&root.lastElementChild){var rr=root.getBoundingClientRect(),lr=root.lastElementChild.getBoundingClientRect();h=lr.bottom-rr.top;try{var cs=getComputedStyle(root);h+=parseFloat(cs.paddingBottom)||0;h+=parseFloat(getComputedStyle(root.lastElementChild).marginBottom)||0;}catch(e){}}var sh=Math.max(document.documentElement.scrollHeight,document.body?document.body.scrollHeight:0);if(h>window.innerHeight)h=Math.max(h,sh);if(!h||h<1)h=sh;if(h&&Math.abs(h-lastH)>1){lastH=h;parent.postMessage({ocDesigner:'fit',h:Math.ceil(h)},'*');}}" +
+  "window.addEventListener('load',function(){report();setTimeout(report,300);setTimeout(report,900);});" +
+  "if(window.ResizeObserver){try{new ResizeObserver(report).observe(document.documentElement);}catch(e){}}" +
+  "try{new MutationObserver(report).observe(document.body,{childList:true,subtree:true,attributes:true});}catch(e){}" +
+  "setInterval(report,700);" +
+  "document.addEventListener('wheel',function(e){parent.postMessage({ocDesigner:'wheel',dy:e.deltaY,mode:e.deltaMode},'*');if(e.cancelable)e.preventDefault();},{passive:false});" +
+  "document.addEventListener('keydown',function(e){var k=e.key;if(k==='PageDown'||k==='PageUp'||k==='Home'||k==='End'||k===' '||k.indexOf('Arrow')===0){var t=e.target;var form=!!(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.tagName==='BUTTON'||t.isContentEditable));parent.postMessage({ocDesigner:'key',key:k,form:form},'*');e.preventDefault();}});" +
+  "})();";
+
+function buildShareRendererDocument(page: { ui: string; title: string; expectAnswer: boolean }, bundle: string, seamless: boolean): string {
+  const data = JSON.stringify(page).replace(/</g, "\\u003c");
+  const tokens = tokenCssText();
+  return [
+    '<!doctype html><html><head><meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    "<title>" + escapeHtml(page.title) + "</title>",
+    // Response runs stack inside one column: drop the share root's own
+    // padding/width/background so consecutive segments read as one page.
+    seamless ? "<style>#oc-share-root{padding:10px 12px!important;max-width:none!important;margin:0!important}html,body{background:var(--background)!important}#oc-share-root .oc-ui-block:first-child .oc-box em{color:var(--muted-foreground);font-style:normal;font-size:.85em}</style>" : "",
+    // html:root escalation: the bundle appends its own :root theme style at
+    // runtime, after this document is parsed; equal-specificity :root rules
+    // from the later stylesheet would win order over ours.
+    tokens ? "<style>html:root{" + tokens + "}</style>" : "",
+    '<script type="application/json" id="' + SHARE_PAGE_DATA_ID + '">' + data + "<\/script>",
+    "</head><body><div id=\"" + SHARE_PAGE_ROOT_ID + "\"></div>",
+    hostVariantStub(),
+    "<script>" + inlineScriptText(bundle) + "<\/script>",
+    "<script>" + FRAME_REPORTER + "<\/script>",
+    "</body></html>",
+  ].join("");
+}
+
+// --- designer state -----------------------------------------------------------
+const srcEl = document.getElementById("src") as HTMLTextAreaElement;
+const statusEl = document.getElementById("status") as HTMLElement;
+const framesEl = document.getElementById("frames") as HTMLElement;
+const tabSourceBtn = document.getElementById("tab-source") as HTMLButtonElement;
+const tabPreviewBtn = document.getElementById("tab-preview") as HTMLButtonElement;
+const panelSource = document.getElementById("panel-source") as HTMLElement;
+const panelPreview = document.getElementById("panel-preview") as HTMLElement;
+
+let bundle: string | null = null;
+let timer: number | null = null;
+let dirty = true;
+let hasRendered = false;
+
+let statusTimer: number | null = null;
+function setStatus(msg: string, isError?: boolean): void {
+  if (statusTimer !== null) clearTimeout(statusTimer);
+  statusEl.textContent = msg;
+  statusEl.className = isError ? "is-error" : "";
+  if (!isError) {
+    // Render notices fade out 2s after the latest one (each new status
+    // resets the timer); errors stay until replaced.
+    statusTimer = window.setTimeout(() => { statusEl.className = "is-hidden"; }, 2000);
+  }
+}
+
+function setTab(which: "source" | "preview", skipRender?: boolean): void {
+  const preview = which === "preview";
+  tabSourceBtn.setAttribute("aria-pressed", String(!preview));
+  tabSourceBtn.setAttribute("aria-selected", String(!preview));
+  tabPreviewBtn.setAttribute("aria-pressed", String(preview));
+  tabPreviewBtn.setAttribute("aria-selected", String(preview));
+  panelSource.hidden = preview;
+  panelPreview.hidden = !preview;
+  if (preview) {
+    try { panelPreview.focus({ preventScroll: true }); } catch (e) { /* focus optional */ }
+  }
+  if (preview && !skipRender) render();
+}
+function showPreview(): void { setTab("preview", true); render(true); }
+tabSourceBtn.addEventListener("click", () => setTab("source", true));
+tabPreviewBtn.addEventListener("click", () => setTab("preview"));
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  if (e.key === "1") { e.preventDefault(); setTab("source", true); }
+  else if (e.key === "2") { e.preventDefault(); setTab("preview"); }
+});
+
+// --- scrolling: panel keydown + frame postMessage forwards --------------------
+function scrollPreviewByKey(key: string, formTarget: boolean): boolean {
+  const sc = panelPreview;
+  if (!sc || sc.hidden) return false;
+  const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+  const page = Math.max(40, sc.clientHeight * 0.9);
+  let handled = true;
+  if (key === "PageDown") sc.scrollTop = Math.min(maxTop, sc.scrollTop + page);
+  else if (key === "PageUp") sc.scrollTop = Math.max(0, sc.scrollTop - page);
+  else if (key === "Home") sc.scrollTop = 0;
+  else if (key === "End") sc.scrollTop = maxTop;
+  else if (key === "ArrowDown" && !formTarget) sc.scrollTop = Math.min(maxTop, sc.scrollTop + 40);
+  else if (key === "ArrowUp" && !formTarget) sc.scrollTop = Math.max(0, sc.scrollTop - 40);
+  else if (key === " " && !formTarget) sc.scrollTop = Math.min(maxTop, sc.scrollTop + page);
+  else handled = false;
+  return handled;
+}
+
+panelPreview.addEventListener("keydown", (e) => {
+  const t = e.target as HTMLElement | null;
+  const formTarget = !!(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.tagName === "BUTTON" || t.isContentEditable));
+  if (scrollPreviewByKey(e.key, formTarget)) { e.preventDefault(); e.stopPropagation(); }
+});
+
+window.addEventListener("message", (e) => {
+  const d = e.data as { ocDesigner?: string; h?: number; dy?: number; mode?: number; key?: string; form?: boolean } | null;
+  if (!d || typeof d !== "object" || typeof d.ocDesigner !== "string") return;
+  if (d.ocDesigner === "fit" && typeof d.h === "number" && d.h > 0) {
+    framesEl.querySelectorAll("iframe.oc-frame").forEach((f) => {
+      const frame = f as HTMLIFrameElement;
+      if (frame.contentWindow === e.source) frame.style.height = d.h + "px";
+    });
+  } else if (d.ocDesigner === "wheel" && typeof d.dy === "number") {
+    const sc = panelPreview;
+    if (!sc || sc.hidden) return;
+    const maxTop = sc.scrollHeight - sc.clientHeight;
+    if (maxTop <= 0) return;
+    const dy = d.dy * (d.mode === 1 ? 16 : d.mode === 2 ? sc.clientHeight : 1);
+    let next = sc.scrollTop + dy;
+    if (next < 0) next = 0;
+    if (next > maxTop) next = maxTop;
+    if (next !== sc.scrollTop) sc.scrollTop = next;
+  } else if (d.ocDesigner === "key" && typeof d.key === "string") {
+    scrollPreviewByKey(d.key, !!d.form);
+  }
+});
+
+// --- frames -------------------------------------------------------------------
+function makeFrame(page: { ui: string; title: string; expectAnswer: boolean }, seamless: boolean): HTMLIFrameElement {
+  const f = document.createElement("iframe");
+  f.className = "oc-frame";
+  f.title = page.title;
+  f.srcdoc = buildShareRendererDocument(page, bundle as string, seamless);
+  return f;
+}
+
+type Seg = { kind: "anchor"; code: string; title: string };
+function makeAnchorFrame(seg: Seg): HTMLElement {
+  let doc = "";
+  try {
+    const parsed = JSON.parse(seg.code) as { anchor?: unknown; view?: unknown };
+    doc = renderAnchorHtml(parsed.anchor, parsed.view ?? null);
+  } catch (e) { doc = ""; }
+  if (!doc) {
+    const note = document.createElement("p");
+    note.className = "frame-note";
+    note.textContent = "Anchor fence could not be rendered (expected JSON {anchor, view}).";
+    return note;
+  }
+  const tokens = tokenCssText();
+  if (tokens) doc = doc.replace("</head>", "<style>html:root{" + tokens + "}html,body{background:var(--background)!important}</style></head>");
+  doc = doc.replace("</body>", "<script>" + inlineScriptText(FRAME_REPORTER) + "<\/script></body>");
+  const f = document.createElement("iframe");
+  f.className = "oc-frame";
+  f.title = seg.title;
+  f.srcdoc = doc;
+  return f;
+}
+
+// --- response mode: render like a model reply in chat -------------------------
+// Segmentize the source the way the chat Markdown renderer does (Markdown
+// text with fenced blocks woven through), then merge each run of
+// Markdown+blocks between anchors into ONE native program drawn by one
+// share document. Anchors become their own frames, as the tutor's
+// openchamber_render html page appears in chat. tinyjs wiring is not run
+// in preview (checks draw inert, like a read-only shared page).
+function bracketDepthDelta(line: string): number {
+  let d = 0, inStr = false, esc = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inStr) { if (esc) esc = false; else if (ch === "\\") esc = true; else if (ch === "\"") inStr = false; }
+    else if (ch === "\"") inStr = true;
+    else if (ch === "[" || ch === "(" || ch === "{") d += 1;
+    else if (ch === "]" || ch === ")" || ch === "}") d -= 1;
+  }
+  return d;
+}
+
+type Stmt = { name: string | null; expr: string };
+function splitStatements(code: string): Stmt[] {
+  const lines = String(code).split("\n"), stmts: Stmt[] = [];
+  let cur: Stmt | null = null, depth = 0;
+  lines.forEach((line) => {
+    const m = line.match(/^([A-Za-z_]\w*)\s*=(?![=>])\s*([\s\S]*)$/);
+    if (m && depth === 0) { cur = { name: m[1], expr: m[2] }; stmts.push(cur); }
+    else if (cur) cur.expr += "\n" + line;
+    else if (line.trim()) { cur = { name: null, expr: line }; stmts.push(cur); }
+    depth += bracketDepthDelta(line);
+    if (depth < 0) depth = 0;
+  });
+  return stmts;
+}
+
+function renameOutsideStrings(code: string, map: Record<string, string>): string {
+  let out = "", inStr = false, esc = false, i = 0;
+  while (i < code.length) {
+    const ch = code[i];
+    if (inStr) {
+      out += ch;
+      if (esc) esc = false; else if (ch === "\\") esc = true; else if (ch === "\"") inStr = false;
+      i += 1;
+    } else if (ch === "\"") { inStr = true; out += ch; i += 1; }
+    else if (/[A-Za-z_]/.test(ch)) {
+      let j = i;
+      while (j < code.length && /[\w]/.test(code[j])) j += 1;
+      const word = code.slice(i, j);
+      out += map[word] || word;
+      i = j;
+    } else { out += ch; i += 1; }
+  }
+  return out;
+}
+
+function cleanMdChunk(text: string): string {
+  let t = String(text).replace(/<!--[\s\S]*?-->/g, "");
+  t = t.replace(/<strong>([\s\S]*?)<\/strong>/g, "**$1**");
+  t = t.replace(/<br\s*\/?>/g, "\n");
+  t = t.replace(/<p[^>]*>/g, "\n\n").replace(/<\/p>/g, "\n\n");
+  // Inline spans carry meaning (dot, muted text) that Text() cannot keep,
+  // but stripping them must not join the words around them ("Formsready").
+  t = t.replace(/<\/?span[^>]*>/gi, " ");
+  t = t.replace(/<[^>]+>/g, "");
+  return t.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+// The lesson template's progress header is raw HTML (<div class=
+// "unit-progress"> + up-line1/up-line2 spans) wrapping Progress fences.
+// Native chat never renders that HTML: the tutor skill mandates a progress
+// Card with a status Badge and the bars inside it. Translate the pattern
+// to that native construct (status Badge inline beside the title renders
+// its own dot; the muted time is an <em> suffix muted by the seamless
+// frame style) instead of flattening it to Text().
+type ProgressHeader = { title: string; lesson: string; status: string; time: string; dot: boolean };
+function parseUnitProgressHeader(text: string): ProgressHeader | null {
+  function clean(s: string | undefined): string { return s ? s.replace(/<[^>]+>/g, "").trim() : ""; }
+  const titleM = text.match(/up-line1[\s\S]*?<strong>([\s\S]*?)<\/strong>/);
+  const lessonM = text.match(/up-line2[\s\S]*?<strong>([\s\S]*?)<\/strong>/);
+  if (!titleM || !lessonM) return null;
+  const statusM = text.match(/up-ready[^>]*>([^<]*)</);
+  const timeM = text.match(/up-time[^>]*>([^<]*)</);
+  return {
+    title: clean(titleM[1]),
+    lesson: clean(lessonM[1]),
+    status: clean(statusM && statusM[1]),
+    time: clean(timeM && timeM[1]),
+    dot: /up-dot/.test(text),
+  };
+}
+
+type ResponseSeg =
+  | { kind: "ui"; code: string }
+  | { kind: "md"; text: string }
+  | { kind: "anchor"; code: string };
+
+function segmentizeResponse(text: string): ResponseSeg[] {
+  let t = String(text).replace(/^\uFEFF/, "");
+  const fm = t.match(/^---\n[\s\S]*?\n---\n/);
+  if (fm) t = t.slice(fm[0].length);
+  const segs: ResponseSeg[] = [];
+  function pushMd(chunk: string): void {
+    if (chunk == null) return;
+    if (/^\s*root\s*=/m.test(chunk) && !/^\s*#{1,6}\s/m.test(chunk)) segs.push({ kind: "ui", code: chunk });
+    else segs.push({ kind: "md", text: chunk });
+  }
+  const re = /```([A-Za-z0-9_-]*)\n([\s\S]*?)```/g;
+  let last = 0, m: RegExpExecArray | null;
+  while ((m = re.exec(t)) !== null) {
+    pushMd(t.slice(last, m.index));
+    if (m[1] === "openui-lang") segs.push({ kind: "ui", code: m[2] });
+    else if (m[1] === "anchorhtml") segs.push({ kind: "anchor", code: m[2] });
+    else if (m[1] === "tinyjs") { /* wiring only; not run in preview */ }
+    else segs.push({ kind: "md", text: "```" + m[1] + "\n" + m[2] + "```" });
+    last = m.index + m[0].length;
+  }
+  pushMd(t.slice(last));
+  return segs;
+}
+
+function buildRunProgram(runSegs: ResponseSeg[]): string | null {
+  const decls: string[] = [], children: string[] = [];
+  let counter = 0;
+  function processUi(seg: { kind: "ui"; code: string }, counterNum: number): string | null {
+    const stmts = splitStatements(seg.code);
+    const map: Record<string, string> = {};
+    stmts.forEach((s) => { if (s.name) map[s.name] = s.name === "root" ? "seg" + counterNum : "f" + counterNum + "_" + s.name; });
+    let rootExpr: string | null = null;
+    stmts.forEach((s) => {
+      if (!s.name) return;
+      if (s.name === "root") rootExpr = renameOutsideStrings(s.expr, map);
+      else decls.push(map[s.name] + " = " + renameOutsideStrings(s.expr, map));
+    });
+    if (rootExpr == null) return null;
+    decls.push("seg" + counterNum + " = " + rootExpr);
+    return "seg" + counterNum;
+  }
+  for (let idx = 0; idx < runSegs.length; idx++) {
+    counter += 1;
+    const seg = runSegs[idx];
+    if (seg.kind === "md") {
+      const header = /unit-progress/.test(seg.text) ? parseUnitProgressHeader(seg.text) : null;
+      if (header) {
+        const headerCounter = counter;
+        const cardChildren: string[] = [];
+        if (header.status) {
+          const badgeName = "f" + counter + "_badge";
+          decls.push(badgeName + " = Badge(" + JSON.stringify(header.status) + ", \"success\")");
+          cardChildren.push(badgeName);
+        }
+        // Muted time suffix: bundle markdown strips span class/style (and
+        // Row spreads its children), so emit <em> (survives sanitizing) and
+        // mute it with a scoped rule in the seamless frame style above.
+        const lessonMd = "**" + header.lesson + "**" + (header.time ? " <em>" + header.time + "</em>" : "");
+        const lessonName = "f" + counter + "_lesson";
+        decls.push(lessonName + " = Text(" + JSON.stringify(lessonMd) + ")");
+        cardChildren.push(lessonName);
+        // Progress fences inside the header div belong to the card.
+        while (idx + 1 < runSegs.length && runSegs[idx + 1].kind === "ui") {
+          idx += 1;
+          counter += 1;
+          const uiName = processUi(runSegs[idx] as { kind: "ui"; code: string }, counter);
+          if (uiName) cardChildren.push(uiName);
+        }
+        if (idx + 1 < runSegs.length && runSegs[idx + 1].kind === "md" && !cleanMdChunk((runSegs[idx + 1] as { kind: "md"; text: string }).text)) idx += 1;
+        const cardTitle = header.title;
+        const cardSeg = "seg" + headerCounter;
+        decls.push(cardSeg + " = Card(" + JSON.stringify(cardTitle) + ", [" + cardChildren.join(", ") + "])");
+        children.push(cardSeg);
+        continue;
+      }
+      const clean = cleanMdChunk(seg.text);
+      if (!clean) continue;
+      const tn = "seg" + counter;
+      decls.push(tn + " = Text(" + JSON.stringify(clean) + ")");
+      children.push(tn);
+      continue;
+    }
+    if (seg.kind === "anchor") continue; // handled by responsePages flush
+    const rootName = processUi(seg, counter);
+    if (rootName) children.push(rootName);
+  }
+  if (!children.length) return null;
+  return "root = Stack([" + children.join(", ") + "])\n" + decls.join("\n") + "\n";
+}
+
+type PageSeg =
+  | { kind: "share"; seamless: boolean; page: { ui: string; title: string; expectAnswer: boolean } }
+  | Seg;
+
+function responsePages(text: string, title: string): PageSeg[] {
+  const segs = segmentizeResponse(text);
+  const pages: PageSeg[] = [];
+  let run: ResponseSeg[] = [];
+  function flush(): void {
+    const prog = buildRunProgram(run);
+    run = [];
+    if (prog) pages.push({ kind: "share", seamless: true, page: { ui: prog, title: title, expectAnswer: false } });
+  }
+  segs.forEach((seg) => {
+    if (seg.kind === "anchor") { flush(); pages.push({ kind: "anchor", code: seg.code, title: title + " — anchor" }); }
+    else run.push(seg);
+  });
+  flush();
+  return pages;
+}
+
+// Mode is inferred from the source, no selector needed: a lone program
+// (one root=, no fences) renders as that program; anything else renders
+// as a full response (Markdown + blocks woven through, anchors inline).
+function isSingleProgram(text: string): boolean {
+  const t = String(text).trim();
+  if (!t || t.indexOf("```") !== -1) return false;
+  if ((t.match(/^root\s*=/gm) || []).length !== 1) return false;
+  const lines = t.split("\n").filter((l) => {
+    const s = l.trim();
+    return s && s.indexOf("//") !== 0 && s.indexOf("/*") !== 0 && s.indexOf("*") !== 0;
+  });
+  return lines.length > 0 && /^root\s*=/.test(lines[0]);
+}
+
+function pagesForSource(): PageSeg[] {
+  const text = srcEl.value;
+  if (!text.trim()) return [];
+  if (isSingleProgram(text)) {
+    return [{ kind: "share", seamless: true, page: { ui: text, title: PAGE_TITLE, expectAnswer: false } }];
+  }
+  return responsePages(text, PAGE_TITLE);
+}
+
+function render(force?: boolean): void {
+  if (!bundle) { setStatus("Renderer bundle not loaded yet.", true); return; }
+  // Renders are expensive (each frame inlines the multi-MB bundle): only
+  // rebuild when the source changed, unless explicitly forced.
+  if (!force && hasRendered && !dirty) return;
+  const pages = pagesForSource();
+  framesEl.textContent = "";
+  if (!pages.length) {
+    const note = document.createElement("p");
+    note.className = "frame-note";
+    note.textContent = "Source is empty.";
+    framesEl.appendChild(note);
+    dirty = false;
+    hasRendered = true;
+    setStatus("Nothing to render.");
+    return;
+  }
+  pages.forEach((seg) => {
+    framesEl.appendChild(seg.kind === "anchor" ? makeAnchorFrame(seg) : makeFrame(seg.page, seg.seamless));
+  });
+  dirty = false;
+  hasRendered = true;
+  if (!panelPreview.hidden) {
+    try { panelPreview.focus({ preventScroll: true }); } catch (e) { /* focus optional */ }
+  }
+  setStatus(pages.length + " frame(s) rendered with the bundled OpenChamber share renderer (" +
+    Math.round(bundle.length / 1024) + " KiB).");
+}
+
+function scheduleRender(): void {
+  dirty = true;
+  if (timer !== null) clearTimeout(timer);
+  timer = window.setTimeout(() => { render(); }, 800);
+}
+
+document.getElementById("render")!.addEventListener("click", showPreview);
+srcEl.addEventListener("input", scheduleRender);
+srcEl.addEventListener("paste", () => { dirty = true; });
+srcEl.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); showPreview(); }
+  if (e.key === "Tab") {
+    e.preventDefault();
+    const s = srcEl.selectionStart;
+    srcEl.setRangeText("  ", s, srcEl.selectionEnd, "end");
+    scheduleRender();
+  }
+});
+document.getElementById("copy")!.addEventListener("click", () => {
+  function done(): void { setStatus("Source copied."); }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(srcEl.value).then(done, () => { srcEl.select(); document.execCommand("copy"); done(); });
+  } else { srcEl.select(); document.execCommand("copy"); done(); }
+});
+document.getElementById("download")!.addEventListener("click", () => {
+  const blob = new Blob([srcEl.value], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "openui-source" + (isSingleProgram(srcEl.value) ? ".openui.txt" : ".md");
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); }, 1000);
+});
+window.addEventListener("resize", () => { /* frame heights arrive by postMessage */ });
+
+// --- host connection ----------------------------------------------------------
+let host: ReturnType<typeof connectHost> | null = null;
+try {
+  host = connectHost();
+} catch (e) {
+  host = null; // standalone preview without a host: neutral defaults apply
+}
+if (host) {
+  host.onReady((ctx) => {
+    try { applyHostReady(ctx, document.documentElement); } catch (e) { /* older snapshot */ }
+    const prevCss = tokenCssText();
+    const prevMode = hostMode;
+    if (ctx?.theme?.mode === "light" || ctx?.theme?.mode === "dark") hostMode = ctx.theme.mode;
+    if (ctx?.theme?.tokens) hostTokens = ctx.theme.tokens as Tokens;
+    // Theme changed under an already-rendered preview: rebuild frames so
+    // their injected token styles follow the new host theme.
+    if (bundle && hasRendered && (prevMode !== hostMode || prevCss !== tokenCssText())) render(true);
+  });
+}
+
+// --- boot ---------------------------------------------------------------------
+srcEl.value = STARTER;
+fetch("share-document.js")
+  .then((r) => {
+    if (!r.ok) throw new Error("share-document.js HTTP " + r.status);
+    return r.text();
+  })
+  .then((text) => {
+    bundle = text;
+    render();
+  })
+  .catch((e) => {
+    setStatus("OpenChamber renderer bundle missing (" + (e as Error).message + "). Reinstall the extension.", true);
+  });

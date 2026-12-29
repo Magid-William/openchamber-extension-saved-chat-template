@@ -1,0 +1,27 @@
+{
+  "name": "openui-designer",
+  "version": "0.1.0",
+  "description": "OpenChamber extension: edit an openui-lang program or a full model response and preview it rendered by OpenChamber's own share renderer, in your current host theme.",
+  "scripts": {
+    "build": "esbuild panel/main.ts --bundle --format=iife --platform=browser --target=es2020 --outfile=panel/main.js",
+    "check": "openchamber-guest-check ."
+  },
+  "devDependencies": {
+    "@openchamber/sdk": "2.12.1",
+    "esbuild": "^0.25.12"
+  },
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": "2.12.1"
+    },
+    "id": "openui-designer",
+    "name": "OpenUI Designer",
+    "icon": "palette",
+    "contributes": {
+      "panel": {
+        "entry": "panel/index.html"
+      }
+    }
+  }
+}

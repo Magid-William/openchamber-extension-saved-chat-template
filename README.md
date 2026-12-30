@@ -2,7 +2,7 @@
 
 Save a chat reply in a file.
 Later, ask the model to use it again when replying to you.  
-Replies become predictable. 
+Replies become "predictable".  
 Good for forms. 
 Take your time to Perfect it.
 Then point your agent at it to use it when replying to you.
@@ -19,6 +19,19 @@ Then point your agent at it to use it when replying to you.
 3. Ask for changes. (Commit it in git when satisfied).
 4. Ask your agent to use it when responding as a skill or in a command for example.
 
+## Get it
+
+1. Open OpenChamber.
+2. Go to Settings.
+3. Open Extensions.
+4. Press Add.
+5. Paste this:
+   `https://github.com/Magid-William/openchamber-extension-saved-chat-template.git`
+6. Press Confirm.
+7. Open a `.template.md` file.
+
+Done. That is it.
+
 ## Try it
 
 Open this file:
@@ -27,18 +40,6 @@ Open this file:
 It shows one of each thing.
 See what shows.
 
-## Get it
-
-1. Open OpenChamber.
-2. Go to Settings.
-3. Open Extensions.
-4. Press Add.
-5. Paste this:
-   `https://github.com/Magid-William/openui-designer.git`
-6. Press Confirm.
-7. Open a `.template.md` file.
-
-Done. That is it.
 
 ## License
 

@@ -7,9 +7,11 @@
 <!--
   OpenUI Designer guest file editor: OpenChamber Files mounts this page for
   *.template.md files, hands it the file text, and owns saving. The page
-  renders the template with OpenChamber's OWN share renderer
-  (editor/share-document.js, vendored from @openchamber/web 2.12.1 — see
-  README attribution). Preview frames are built exactly like shared pages:
+  renders the template with a bundled SNAPSHOT of OpenChamber's share
+  renderer (editor/share-document.js, vendored from @openchamber/web
+  2.12.1 on 2026-12-29 — see README attribution and "Preview limits").
+  It is not the host's live chat renderer and does not include other
+  extensions' chat blocks/widgets. Preview frames are built exactly like shared pages:
   a document whose data script carries the program and whose bundle script
   is that renderer. Because this page runs in a sandboxed guest iframe,
   nested preview frames are cross-origin: they report their height and
@@ -55,6 +57,9 @@ textarea#src:focus{outline:2px solid var(--primary);outline-offset:1px}
 #frames{display:flex;flex-direction:column;width:100%;max-width:64rem;margin:0 auto}
 .oc-frame{width:100%;height:30rem;border:0;background:transparent;display:block}
 .frame-note{font-size:.8rem;color:var(--muted-foreground);border:1px dashed var(--border);border-radius:var(--radius);padding:.6rem .8rem;background:var(--card)}
+.frame-note.unsupported-fence{color:var(--foreground);border-color:var(--destructive);margin:.6rem .8rem 0}
+.snapshot-note{max-width:64rem;margin:.6rem auto 0;padding:.6rem .8rem;font-size:.78rem;color:var(--muted-foreground);border:1px dashed var(--border);border-radius:var(--radius);background:var(--card)}
+.snapshot-note.is-drift{color:var(--foreground);border-color:var(--destructive)}
 </style>
 </head>
 <body>
@@ -64,6 +69,7 @@ textarea#src:focus{outline:2px solid var(--primary);outline-offset:1px}
     <textarea id="src" spellcheck="false" aria-label="Template source" placeholder="Template text…"></textarea>
   </section>
   <section id="panel-preview" aria-label="Preview" tabindex="0">
+    <p id="snapshot-note" class="snapshot-note">Preview uses a bundled snapshot of OpenChamber's share renderer (host 2.12.1, vendored 2026-12-29). It is not the live chat renderer: other extensions' chat blocks and widgets are not included, and newer hosts may render differently in chat.</p>
     <div id="frames"></div>
   </section>
 </main>

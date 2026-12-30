@@ -2920,10 +2920,194 @@ ${GUEST_UI_LOOK_CSS}`;
     return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${BASE_STYLE}</style></head><body><div class="oc-anchor">${inner}</div></body></html>`;
   }
 
+  // editor/mermaid.ts
+  var esc2 = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  var OPENERS = [
+    ["[[", "]]", "rect"],
+    ["((", "))", "circle"],
+    ["([", "])", "rounded"],
+    ["{", "}", "rhombus"],
+    ["[", "]", "rect"],
+    ["(", ")", "rounded"]
+  ];
+  function parseNodeRef(s, pos) {
+    const m = /^[A-Za-z0-9_'-]+/.exec(s.slice(pos));
+    if (!m) return null;
+    const id = m[0];
+    let next = pos + id.length;
+    let label = id;
+    let shape = "rect";
+    let explicit = false;
+    const rest = s.slice(next).replace(/^\s+/, "");
+    const skipped = s.length - next - rest.length;
+    for (const [open, close, shp] of OPENERS) {
+      if (rest.startsWith(open)) {
+        const end = rest.indexOf(close, open.length);
+        if (end < 0) return null;
+        label = rest.slice(open.length, end).trim().replace(/^"(.*)"$/, "$1");
+        if (!label) return null;
+        shape = shp;
+        explicit = true;
+        next = next + skipped + end + close.length;
+        break;
+      }
+    }
+    return { node: { id, label, shape, explicit }, next };
+  }
+  var NODE_W = 150;
+  var NODE_H = 46;
+  var LEVEL_GAP = 96;
+  var CROSS_GAP = 36;
+  var PAD = 16;
+  function renderMermaidHtml(code) {
+    const lines = String(code).split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("%%"));
+    if (!lines.length) return null;
+    const head = /^((flowchart|graph))(\s+(TD|TB|LR|RL|BT))?$/.exec(lines[0]);
+    if (!head) return null;
+    const dir = head[4] ?? "TD";
+    const nodes = /* @__PURE__ */ new Map();
+    const order = [];
+    const edges = [];
+    function register(n) {
+      const existing = nodes.get(n.id);
+      if (!existing) {
+        nodes.set(n.id, n);
+        order.push(n.id);
+        return n;
+      }
+      if (n.explicit && !existing.explicit) {
+        existing.label = n.label;
+        existing.shape = n.shape;
+        existing.explicit = true;
+      }
+      return existing;
+    }
+    for (const line of lines.slice(1)) {
+      let pos = 0;
+      const first = parseNodeRef(line, pos);
+      if (!first) return null;
+      let current = register(first.node);
+      pos = first.next;
+      while (true) {
+        const rest = line.slice(pos).trim();
+        if (!rest) break;
+        const arrowM = /^(-->|---)\s*/.exec(rest);
+        if (!arrowM) return null;
+        const arrow = arrowM[1] === "-->";
+        let after = rest.slice(arrowM[0].length);
+        let label = "";
+        const labelM = /^\|([^|]*)\|\s*/.exec(after);
+        if (labelM) {
+          label = labelM[1].trim();
+          after = after.slice(labelM[0].length);
+        }
+        const target = parseNodeRef(after, 0);
+        if (!target) return null;
+        const t = register(target.node);
+        edges.push({ from: current.id, to: t.id, label, arrow });
+        current = t;
+        pos = line.length - after.length + target.next;
+      }
+    }
+    if (!nodes.size) return null;
+    const level = new Map(order.map((id) => [id, 0]));
+    for (let i = 0; i < nodes.size; i += 1) {
+      let changed = false;
+      for (const e of edges) {
+        const want = (level.get(e.from) ?? 0) + 1;
+        if (want > (level.get(e.to) ?? 0)) {
+          level.set(e.to, want);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+    const maxLevel = Math.max(...level.values());
+    const byLevel = /* @__PURE__ */ new Map();
+    for (const id of order) {
+      const lv = level.get(id) ?? 0;
+      if (!byLevel.has(lv)) byLevel.set(lv, []);
+      byLevel.get(lv).push(id);
+    }
+    const maxCross = Math.max(...[...byLevel.values()].map((a) => a.length));
+    const horizontal = dir === "LR" || dir === "RL";
+    const alongNode = horizontal ? NODE_W : NODE_H;
+    const crossNode = horizontal ? NODE_H : NODE_W;
+    const alongStep = alongNode + LEVEL_GAP;
+    const crossStep = crossNode + CROSS_GAP;
+    const alongExtent = maxLevel * alongStep + alongNode;
+    const crossExtent = (maxCross - 1) * crossStep + crossNode;
+    const width = (horizontal ? alongExtent : crossExtent) + PAD * 2;
+    const height = (horizontal ? crossExtent : alongExtent) + PAD * 2;
+    function center(id) {
+      const lv = level.get(id) ?? 0;
+      const idx = byLevel.get(lv).indexOf(id);
+      const lvlPos = dir === "RL" || dir === "BT" ? maxLevel - lv : lv;
+      const alongC = PAD + lvlPos * alongStep + alongNode / 2;
+      const crossC = PAD + idx * crossStep + crossNode / 2;
+      return horizontal ? { x: alongC, y: crossC } : { x: crossC, y: alongC };
+    }
+    let svg = "";
+    svg += `<defs><marker id="ocm-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted-foreground)"/></marker></defs>`;
+    for (const e of edges) {
+      const a = center(e.from);
+      const b = center(e.to);
+      let x1 = a.x, y1 = a.y, x2 = b.x, y2 = b.y;
+      if (horizontal) {
+        const s = b.x >= a.x ? 1 : -1;
+        x1 += s * (NODE_W / 2);
+        x2 -= s * (NODE_W / 2);
+        if (Math.abs(x2 - x1) < 4) x2 = x1 + s * 4;
+      } else {
+        const s = b.y >= a.y ? 1 : -1;
+        y1 += s * (NODE_H / 2);
+        y2 -= s * (NODE_H / 2);
+        if (Math.abs(y2 - y1) < 4) y2 = y1 + s * 4;
+      }
+      svg += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="var(--muted-foreground)" stroke-width="1.5"${e.arrow ? ` marker-end="url(#ocm-arrow)"` : ""}/>`;
+      if (e.label) {
+        svg += `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 4}" text-anchor="middle" class="ocm-edge-label">${esc2(e.label)}</text>`;
+      }
+    }
+    for (const id of order) {
+      const n = nodes.get(id);
+      const c = center(id);
+      const x = c.x - NODE_W / 2;
+      const y = c.y - NODE_H / 2;
+      if (n.shape === "rhombus") {
+        svg += `<polygon points="${c.x},${y} ${x + NODE_W},${c.y} ${c.x},${y + NODE_H} ${x},${c.y}" class="ocm-shape"/>`;
+      } else if (n.shape === "rounded") {
+        svg += `<rect x="${x}" y="${y}" width="${NODE_W}" height="${NODE_H}" rx="23" class="ocm-shape"/>`;
+      } else if (n.shape === "circle") {
+        svg += `<ellipse cx="${c.x}" cy="${c.y}" rx="${NODE_W / 2}" ry="${NODE_H / 2}" class="ocm-shape"/>`;
+      } else {
+        svg += `<rect x="${x}" y="${y}" width="${NODE_W}" height="${NODE_H}" rx="6" class="ocm-shape"/>`;
+      }
+      svg += `<text x="${c.x}" y="${c.y}" text-anchor="middle" dominant-baseline="central" class="ocm-label">${esc2(n.label)}</text>`;
+    }
+    const style = `
+    *{box-sizing:border-box}
+    html,body{margin:0;padding:0;background:transparent}
+    .oc-mermaid{color:var(--foreground);font-family:var(--font-sans,system-ui,sans-serif);width:100%;text-align:center}
+    .oc-mermaid svg{max-width:100%;height:auto}
+    .ocm-shape{fill:var(--card);stroke:var(--border);stroke-width:1.5}
+    .ocm-label{fill:var(--foreground);font-size:13px}
+    .ocm-edge-label{fill:var(--muted-foreground);font-size:11px;paint-order:stroke;stroke:var(--background);stroke-width:3px}
+  `;
+    return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${style}</style></head><body><div class="oc-mermaid"><svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img">${svg}</svg></div></body></html>`;
+  }
+
   // editor/main.ts
   var SHARE_PAGE_DATA_ID = "oc-share-page";
   var SHARE_PAGE_ROOT_ID = "oc-share-root";
   var PAGE_TITLE = "OpenUI designer preview";
+  var RENDERER_SNAPSHOT_LABEL = "host 2.12.1, vendored 2026-12-29";
+  var KNOWN_READY_KEYS = /* @__PURE__ */ new Set(["theme", "locale", "directory", "session", "surface", "connection", "settings", "item", "block", "popover", "features", "device", "statusScope"]);
+  var KNOWN_FEATURE_KEYS = /* @__PURE__ */ new Set(["sessionLinks", "modelPicker", "notify", "opencodePluginOptions", "pageDirtyGuard", "statusSummary", "deviceStorage", "statusControls", "popovers", "lateGenerateResults", "microphone", "openSessionAnchor", "serviceBytes", "urlSchemes"]);
+  var CODE_FENCES = /* @__PURE__ */ new Set(["", "text", "txt", "md", "markdown", "json", "jsonc", "yaml", "yml", "toml", "ini", "xml", "html", "css", "scss", "js", "javascript", "ts", "typescript", "tsx", "jsx", "mjs", "cjs", "py", "python", "sh", "bash", "zsh", "powershell", "ps1", "bat", "cmd", "c", "h", "cpp", "cxx", "cc", "hpp", "java", "go", "rust", "rs", "rb", "ruby", "php", "sql", "swift", "kotlin", "scala", "lua", "r", "diff", "patch", "csv", "tsv", "log", "dockerfile", "makefile", "cmake", "vue", "svelte"]);
+  function isPlainCodeFence(lang) {
+    return CODE_FENCES.has(lang.toLowerCase());
+  }
   function escapeHtml(v2) {
     return String(v2 ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
@@ -3001,6 +3185,33 @@ ${GUEST_UI_LOOK_CSS}`;
   var srcEl = document.getElementById("src");
   var statusEl = document.getElementById("status");
   var framesEl = document.getElementById("frames");
+  var snapshotNoteEl = document.getElementById("snapshot-note");
+  var SNAPSHOT_NOTE_DEFAULT = "Preview uses a bundled snapshot of OpenChamber's share renderer (" + RENDERER_SNAPSHOT_LABEL + "). It is not the live chat renderer: other extensions' chat blocks and widgets are not included, and newer hosts may render differently in chat.";
+  function updateSnapshotNote(ctx) {
+    if (!snapshotNoteEl) return;
+    let newer = false;
+    if (ctx && typeof ctx === "object") {
+      for (const k of Object.keys(ctx)) {
+        if (!KNOWN_READY_KEYS.has(k)) {
+          newer = true;
+          break;
+        }
+      }
+      if (!newer) {
+        const features = ctx.features;
+        if (features && typeof features === "object") {
+          for (const k of Object.keys(features)) {
+            if (!KNOWN_FEATURE_KEYS.has(k)) {
+              newer = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    snapshotNoteEl.textContent = newer ? "This host looks newer than the bundled renderer snapshot (" + RENDERER_SNAPSHOT_LABEL + "), so chat may render this file differently from this preview. Other extensions' chat blocks and widgets are not included either way." : SNAPSHOT_NOTE_DEFAULT;
+    snapshotNoteEl.classList.toggle("is-drift", newer);
+  }
   var panelSource = document.getElementById("panel-source");
   var panelPreview = document.getElementById("panel-preview");
   var isFileSurface = false;
@@ -3134,13 +3345,32 @@ ${GUEST_UI_LOOK_CSS}`;
     f.srcdoc = doc;
     return f;
   }
+  function makeMermaidFrame(seg) {
+    const doc = renderMermaidHtml(seg.code);
+    if (!doc) return makeUnsupportedNote("mermaid", "unsupported flowchart syntax");
+    const tokens = tokenCssText();
+    let themed = doc;
+    if (tokens) themed = themed.replace("</head>", "<style>html:root{" + tokens + "}html,body{background:var(--background)!important}</style></head>");
+    themed = themed.replace("</body>", "<script>" + inlineScriptText(FRAME_REPORTER) + "<\/script></body>");
+    const f = document.createElement("iframe");
+    f.className = "oc-frame";
+    f.title = seg.title;
+    f.srcdoc = themed;
+    return f;
+  }
+  function makeUnsupportedNote(lang, detail) {
+    const note = document.createElement("p");
+    note.className = "frame-note unsupported-fence";
+    note.textContent = "Not rendered in this preview: a ```" + lang + " fence" + (detail ? " (" + detail + ")" : "") + ". This preview uses a bundled snapshot of OpenChamber's share renderer (" + RENDERER_SNAPSHOT_LABEL + ") and cannot load host or extension renderers for it \u2014 in chat, another installed extension may draw it. Send the file in a chat message to see it as chat renders it.";
+    return note;
+  }
   function bracketDepthDelta(line) {
-    let d = 0, inStr = false, esc2 = false;
+    let d = 0, inStr = false, esc3 = false;
     for (let i = 0; i < line.length; i += 1) {
       const ch = line[i];
       if (inStr) {
-        if (esc2) esc2 = false;
-        else if (ch === "\\") esc2 = true;
+        if (esc3) esc3 = false;
+        else if (ch === "\\") esc3 = true;
         else if (ch === '"') inStr = false;
       } else if (ch === '"') inStr = true;
       else if (ch === "[" || ch === "(" || ch === "{") d += 1;
@@ -3167,13 +3397,13 @@ ${GUEST_UI_LOOK_CSS}`;
     return stmts;
   }
   function renameOutsideStrings(code, map) {
-    let out = "", inStr = false, esc2 = false, i = 0;
+    let out = "", inStr = false, esc3 = false, i = 0;
     while (i < code.length) {
       const ch = code[i];
       if (inStr) {
         out += ch;
-        if (esc2) esc2 = false;
-        else if (ch === "\\") esc2 = true;
+        if (esc3) esc3 = false;
+        else if (ch === "\\") esc3 = true;
         else if (ch === '"') inStr = false;
         i += 1;
       } else if (ch === '"') {
@@ -3229,14 +3459,16 @@ ${GUEST_UI_LOOK_CSS}`;
       if (/^\s*root\s*=/m.test(chunk) && !/^\s*#{1,6}\s/m.test(chunk)) segs.push({ kind: "ui", code: chunk });
       else segs.push({ kind: "md", text: chunk });
     }
-    const re = /```([A-Za-z0-9_-]*)\n([\s\S]*?)```/g;
+    const re = /```([A-Za-z0-9_+.#-]*)\n([\s\S]*?)```/g;
     let last = 0, m;
     while ((m = re.exec(t)) !== null) {
       pushMd(t.slice(last, m.index));
       if (m[1] === "openui-lang") segs.push({ kind: "ui", code: m[2] });
       else if (m[1] === "anchorhtml") segs.push({ kind: "anchor", code: m[2] });
+      else if (m[1] === "mermaid") segs.push({ kind: "mermaid", code: m[2] });
       else if (m[1] === "tinyjs") {
-      } else segs.push({ kind: "md", text: "```" + m[1] + "\n" + m[2] + "```" });
+      } else if (isPlainCodeFence(m[1])) segs.push({ kind: "md", text: "```" + m[1] + "\n" + m[2] + "```" });
+      else segs.push({ kind: "unsupported", lang: m[1] });
       last = m.index + m[0].length;
     }
     pushMd(t.slice(last));
@@ -3298,7 +3530,7 @@ ${GUEST_UI_LOOK_CSS}`;
         children.push(tn);
         continue;
       }
-      if (seg.kind === "anchor") continue;
+      if (seg.kind === "anchor" || seg.kind === "mermaid" || seg.kind === "unsupported") continue;
       const rootName = processUi(seg, counter);
       if (rootName) children.push(rootName);
     }
@@ -3318,6 +3550,12 @@ ${GUEST_UI_LOOK_CSS}`;
       if (seg.kind === "anchor") {
         flush();
         pages.push({ kind: "anchor", code: seg.code, title: title + " \u2014 anchor" });
+      } else if (seg.kind === "mermaid") {
+        flush();
+        pages.push({ kind: "mermaid", code: seg.code, title: title + " \u2014 mermaid" });
+      } else if (seg.kind === "unsupported") {
+        flush();
+        pages.push({ kind: "unsupported", lang: seg.lang });
       } else run.push(seg);
     });
     flush();
@@ -3360,7 +3598,10 @@ ${GUEST_UI_LOOK_CSS}`;
       return;
     }
     pages.forEach((seg) => {
-      framesEl.appendChild(seg.kind === "anchor" ? makeAnchorFrame(seg) : makeFrame(seg.page, seg.seamless));
+      if (seg.kind === "anchor") framesEl.appendChild(makeAnchorFrame(seg));
+      else if (seg.kind === "mermaid") framesEl.appendChild(makeMermaidFrame(seg));
+      else if (seg.kind === "unsupported") framesEl.appendChild(makeUnsupportedNote(seg.lang));
+      else framesEl.appendChild(makeFrame(seg.page, seg.seamless));
     });
     dirty = false;
     hasRendered = true;
@@ -3370,7 +3611,7 @@ ${GUEST_UI_LOOK_CSS}`;
       } catch (e) {
       }
     }
-    setStatus(pages.length + " frame(s) rendered with the bundled OpenChamber share renderer (" + Math.round(bundle.length / 1024) + " KiB).");
+    setStatus(pages.length + " frame(s) rendered with the bundled OpenChamber share-renderer snapshot (" + RENDERER_SNAPSHOT_LABEL + ", " + Math.round(bundle.length / 1024) + " KiB).");
   }
   function scheduleRender() {
     dirty = true;
@@ -3437,6 +3678,7 @@ ${GUEST_UI_LOOK_CSS}`;
   }
   if (host) {
     host.onReady((ctx) => {
+      updateSnapshotNote(ctx);
       if (ctx?.surface === "file") enterFileSurface();
       try {
         applyHostReady(ctx, document.documentElement);

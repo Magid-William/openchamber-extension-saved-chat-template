@@ -1,7 +1,10 @@
 // OpenUI Designer guest file editor: OpenChamber Files mounts this page
 // for *.template.md files and hands it their text; the page previews it
-// rendered by OpenChamber's OWN share renderer, vendored as
-// editor/share-document.js.
+// rendered by a bundled SNAPSHOT of OpenChamber's share renderer
+// (editor/share-document.js, vendored from host 2.12.1 on 2026-12-29).
+// It is not the host's live chat renderer: it cannot load other
+// extensions' chat blocks/widgets, and it drifts as the host evolves
+// (see RENDERER_SNAPSHOT_LABEL and the snapshot note in the preview).
 //
 // This is a port of the Aula-Chat designer prototype to the guest model:
 //  - No build-time bundle copying/patching and no preferences.json reads.
@@ -15,10 +18,28 @@
 import { connectHost, createFileSaveTracker, type FileEditorDocument } from "@openchamber/sdk";
 import { applyHostReady } from "@openchamber/sdk/ui";
 import { renderAnchorHtml } from "./anchor";
+import { renderMermaidHtml } from "./mermaid";
 
 const SHARE_PAGE_DATA_ID = "oc-share-page";
 const SHARE_PAGE_ROOT_ID = "oc-share-root";
 const PAGE_TITLE = "OpenUI designer preview";
+
+// Identity of the vendored renderer snapshot (share-document.js carries no
+// version stamp of its own). Bump both when the bundle is re-vendored from
+// a newer host build.
+const RENDERER_SNAPSHOT_LABEL = "host 2.12.1, vendored 2026-12-29";
+// HostReadyContext keys and ready.features keys in SDK 2.12.1. The ready
+// context has no host-version field, so an unknown key is our only runtime
+// signal that the host is newer than the snapshot this guest ships with.
+const KNOWN_READY_KEYS = new Set(["theme", "locale", "directory", "session", "surface", "connection", "settings", "item", "block", "popover", "features", "device", "statusScope"]);
+const KNOWN_FEATURE_KEYS = new Set(["sessionLinks", "modelPicker", "notify", "opencodePluginOptions", "pageDirtyGuard", "statusSummary", "deviceStorage", "statusControls", "popovers", "lateGenerateResults", "microphone", "openSessionAnchor", "serviceBytes", "urlSchemes"]);
+// Fences the preview renders as plain code text, as chat shows code blocks.
+// Anything else (extension block fences, future host fences) becomes an
+// explicit unsupported placeholder instead of fake code.
+const CODE_FENCES = new Set(["", "text", "txt", "md", "markdown", "json", "jsonc", "yaml", "yml", "toml", "ini", "xml", "html", "css", "scss", "js", "javascript", "ts", "typescript", "tsx", "jsx", "mjs", "cjs", "py", "python", "sh", "bash", "zsh", "powershell", "ps1", "bat", "cmd", "c", "h", "cpp", "cxx", "cc", "hpp", "java", "go", "rust", "rs", "rb", "ruby", "php", "sql", "swift", "kotlin", "scala", "lua", "r", "diff", "patch", "csv", "tsv", "log", "dockerfile", "makefile", "cmake", "vue", "svelte"]);
+function isPlainCodeFence(lang: string): boolean {
+  return CODE_FENCES.has(lang.toLowerCase());
+}
 
 function escapeHtml(v: unknown): string {
   return String(v ?? "")
@@ -128,6 +149,29 @@ function buildShareRendererDocument(page: { ui: string; title: string; expectAns
 const srcEl = document.getElementById("src") as HTMLTextAreaElement;
 const statusEl = document.getElementById("status") as HTMLElement;
 const framesEl = document.getElementById("frames") as HTMLElement;
+const snapshotNoteEl = document.getElementById("snapshot-note") as HTMLElement | null;
+const SNAPSHOT_NOTE_DEFAULT = "Preview uses a bundled snapshot of OpenChamber's share renderer (" + RENDERER_SNAPSHOT_LABEL + "). It is not the live chat renderer: other extensions' chat blocks and widgets are not included, and newer hosts may render differently in chat.";
+function updateSnapshotNote(ctx: unknown): void {
+  if (!snapshotNoteEl) return;
+  let newer = false;
+  if (ctx && typeof ctx === "object") {
+    for (const k of Object.keys(ctx)) {
+      if (!KNOWN_READY_KEYS.has(k)) { newer = true; break; }
+    }
+    if (!newer) {
+      const features = (ctx as { features?: unknown }).features;
+      if (features && typeof features === "object") {
+        for (const k of Object.keys(features)) {
+          if (!KNOWN_FEATURE_KEYS.has(k)) { newer = true; break; }
+        }
+      }
+    }
+  }
+  snapshotNoteEl.textContent = newer
+    ? "This host looks newer than the bundled renderer snapshot (" + RENDERER_SNAPSHOT_LABEL + "), so chat may render this file differently from this preview. Other extensions' chat blocks and widgets are not included either way."
+    : SNAPSHOT_NOTE_DEFAULT;
+  snapshotNoteEl.classList.toggle("is-drift", newer);
+}
 const panelSource = document.getElementById("panel-source") as HTMLElement;
 const panelPreview = document.getElementById("panel-preview") as HTMLElement;
 // File-editor surface: this page is only mounted by host Files for a
@@ -261,6 +305,28 @@ function makeAnchorFrame(seg: Seg): HTMLElement {
   return f;
 }
 
+type MermaidSeg = { kind: "mermaid"; code: string; title: string };
+function makeMermaidFrame(seg: MermaidSeg): HTMLElement {
+  const doc = renderMermaidHtml(seg.code);
+  if (!doc) return makeUnsupportedNote("mermaid", "unsupported flowchart syntax");
+  const tokens = tokenCssText();
+  let themed = doc;
+  if (tokens) themed = themed.replace("</head>", "<style>html:root{" + tokens + "}html,body{background:var(--background)!important}</style></head>");
+  themed = themed.replace("</body>", "<script>" + inlineScriptText(FRAME_REPORTER) + "<\/script></body>");
+  const f = document.createElement("iframe");
+  f.className = "oc-frame";
+  f.title = seg.title;
+  f.srcdoc = themed;
+  return f;
+}
+
+function makeUnsupportedNote(lang: string, detail?: string): HTMLElement {
+  const note = document.createElement("p");
+  note.className = "frame-note unsupported-fence";
+  note.textContent = "Not rendered in this preview: a ```" + lang + " fence" + (detail ? " (" + detail + ")" : "") + ". This preview uses a bundled snapshot of OpenChamber's share renderer (" + RENDERER_SNAPSHOT_LABEL + ") and cannot load host or extension renderers for it — in chat, another installed extension may draw it. Send the file in a chat message to see it as chat renders it.";
+  return note;
+}
+
 // --- response mode: render like a model reply in chat -------------------------
 // Segmentize the source the way the chat Markdown renderer does (Markdown
 // text with fenced blocks woven through), then merge each run of
@@ -354,7 +420,9 @@ function parseUnitProgressHeader(text: string): ProgressHeader | null {
 type ResponseSeg =
   | { kind: "ui"; code: string }
   | { kind: "md"; text: string }
-  | { kind: "anchor"; code: string };
+  | { kind: "anchor"; code: string }
+  | { kind: "mermaid"; code: string }
+  | { kind: "unsupported"; lang: string };
 
 function segmentizeResponse(text: string): ResponseSeg[] {
   let t = String(text).replace(/^\uFEFF/, "");
@@ -366,14 +434,16 @@ function segmentizeResponse(text: string): ResponseSeg[] {
     if (/^\s*root\s*=/m.test(chunk) && !/^\s*#{1,6}\s/m.test(chunk)) segs.push({ kind: "ui", code: chunk });
     else segs.push({ kind: "md", text: chunk });
   }
-  const re = /```([A-Za-z0-9_-]*)\n([\s\S]*?)```/g;
+  const re = /```([A-Za-z0-9_+.#-]*)\n([\s\S]*?)```/g;
   let last = 0, m: RegExpExecArray | null;
   while ((m = re.exec(t)) !== null) {
     pushMd(t.slice(last, m.index));
     if (m[1] === "openui-lang") segs.push({ kind: "ui", code: m[2] });
     else if (m[1] === "anchorhtml") segs.push({ kind: "anchor", code: m[2] });
+    else if (m[1] === "mermaid") segs.push({ kind: "mermaid", code: m[2] });
     else if (m[1] === "tinyjs") { /* wiring only; not run in preview */ }
-    else segs.push({ kind: "md", text: "```" + m[1] + "\n" + m[2] + "```" });
+    else if (isPlainCodeFence(m[1])) segs.push({ kind: "md", text: "```" + m[1] + "\n" + m[2] + "```" });
+    else segs.push({ kind: "unsupported", lang: m[1] });
     last = m.index + m[0].length;
   }
   pushMd(t.slice(last));
@@ -438,7 +508,7 @@ function buildRunProgram(runSegs: ResponseSeg[]): string | null {
       children.push(tn);
       continue;
     }
-    if (seg.kind === "anchor") continue; // handled by responsePages flush
+    if (seg.kind === "anchor" || seg.kind === "mermaid" || seg.kind === "unsupported") continue; // handled by responsePages flush
     const rootName = processUi(seg, counter);
     if (rootName) children.push(rootName);
   }
@@ -448,7 +518,9 @@ function buildRunProgram(runSegs: ResponseSeg[]): string | null {
 
 type PageSeg =
   | { kind: "share"; seamless: boolean; page: { ui: string; title: string; expectAnswer: boolean } }
-  | Seg;
+  | Seg
+  | MermaidSeg
+  | { kind: "unsupported"; lang: string };
 
 function responsePages(text: string, title: string): PageSeg[] {
   const segs = segmentizeResponse(text);
@@ -461,6 +533,8 @@ function responsePages(text: string, title: string): PageSeg[] {
   }
   segs.forEach((seg) => {
     if (seg.kind === "anchor") { flush(); pages.push({ kind: "anchor", code: seg.code, title: title + " — anchor" }); }
+    else if (seg.kind === "mermaid") { flush(); pages.push({ kind: "mermaid", code: seg.code, title: title + " — mermaid" }); }
+    else if (seg.kind === "unsupported") { flush(); pages.push({ kind: "unsupported", lang: seg.lang }); }
     else run.push(seg);
   });
   flush();
@@ -508,15 +582,18 @@ function render(force?: boolean): void {
     return;
   }
   pages.forEach((seg) => {
-    framesEl.appendChild(seg.kind === "anchor" ? makeAnchorFrame(seg) : makeFrame(seg.page, seg.seamless));
+    if (seg.kind === "anchor") framesEl.appendChild(makeAnchorFrame(seg));
+    else if (seg.kind === "mermaid") framesEl.appendChild(makeMermaidFrame(seg));
+    else if (seg.kind === "unsupported") framesEl.appendChild(makeUnsupportedNote(seg.lang));
+    else framesEl.appendChild(makeFrame(seg.page, seg.seamless));
   });
   dirty = false;
   hasRendered = true;
   if (!panelPreview.hidden) {
     try { panelPreview.focus({ preventScroll: true }); } catch (e) { /* focus optional */ }
   }
-  setStatus(pages.length + " frame(s) rendered with the bundled OpenChamber share renderer (" +
-    Math.round(bundle.length / 1024) + " KiB).");
+  setStatus(pages.length + " frame(s) rendered with the bundled OpenChamber share-renderer snapshot (" +
+    RENDERER_SNAPSHOT_LABEL + ", " + Math.round(bundle.length / 1024) + " KiB).");
 }
 
 function scheduleRender(): void {
@@ -583,6 +660,7 @@ try {
 }
 if (host) {
   host.onReady((ctx) => {
+    updateSnapshotNote(ctx);
     if (ctx?.surface === "file") enterFileSurface();
     try { applyHostReady(ctx, document.documentElement); } catch (e) { /* older snapshot */ }
     const prevCss = tokenCssText();

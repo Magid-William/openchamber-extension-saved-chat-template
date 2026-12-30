@@ -2817,7 +2817,7 @@ ${GUEST_SCROLLBAR_CSS}
 ${UI_SIZE_CSS}
 ${GUEST_UI_LOOK_CSS}`;
 
-  // panel/anchor.ts
+  // editor/anchor.ts
   var esc = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   var QUADRANT_ORDER = ["top-left", "top-right", "bottom-left", "bottom-right"];
   function quadrantParts(anchor) {
@@ -2920,99 +2920,10 @@ ${GUEST_UI_LOOK_CSS}`;
     return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${BASE_STYLE}</style></head><body><div class="oc-anchor">${inner}</div></body></html>`;
   }
 
-  // panel/templateTree.ts
-  var TEMPLATE_SUFFIX = ".template.md";
-  var MAX_SCAN_DEPTH = 6;
-  var MAX_SCAN_FOLDERS = 200;
-  var LIST_CONCURRENCY = 4;
-  var SKIP_FOLDERS = /* @__PURE__ */ new Set(["node_modules", ".git"]);
-  function joinPath(parent, name) {
-    return parent === "." ? name : parent + "/" + name;
-  }
-  function isSkippedFolder(name) {
-    return SKIP_FOLDERS.has(name) || name.startsWith(".") && name !== "." && name !== "..";
-  }
-  function byName(a, b) {
-    return a.name.localeCompare(b.name);
-  }
-  async function scanTemplates(listDir) {
-    let scannedFolders = 0;
-    let truncated = false;
-    const root = { name: "", path: ".", files: [], sub: [] };
-    let level = [{ raw: root, depth: 0 }];
-    while (level.length) {
-      const nextLevel = [];
-      for (let i = 0; i < level.length; i += LIST_CONCURRENCY) {
-        const batch = level.slice(i, i + LIST_CONCURRENCY);
-        const results = await Promise.all(
-          batch.map(async (job) => {
-            try {
-              return { job, entries: (await listDir(job.raw.path)).entries };
-            } catch (e) {
-              if (job.raw.path === ".") throw e;
-              truncated = true;
-              return { job, entries: null };
-            }
-          })
-        );
-        for (const { job, entries } of results) {
-          if (!entries) continue;
-          scannedFolders += 1;
-          const subNames = [];
-          for (const entry of entries) {
-            const name = entry.name;
-            if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\\")) continue;
-            if (entry.kind === "directory") {
-              if (isSkippedFolder(name)) continue;
-              if (job.depth >= MAX_SCAN_DEPTH) {
-                truncated = true;
-                continue;
-              }
-              subNames.push(name);
-            } else if (entry.kind === "file" && name.endsWith(TEMPLATE_SUFFIX)) {
-              job.raw.files.push({ name, path: joinPath(job.raw.path, name) });
-            }
-          }
-          subNames.sort((a, b) => a.localeCompare(b));
-          for (const name of subNames) {
-            if (scannedFolders + nextLevel.length >= MAX_SCAN_FOLDERS) {
-              truncated = true;
-              continue;
-            }
-            const child = { name, path: joinPath(job.raw.path, name), files: [], sub: [] };
-            job.raw.sub.push(child);
-            nextLevel.push({ raw: child, depth: job.depth + 1 });
-          }
-        }
-      }
-      level = nextLevel;
-    }
-    function prune(raw) {
-      const folders2 = [];
-      for (const child of raw.sub) {
-        const pruned = prune(child);
-        if (pruned) folders2.push(pruned);
-      }
-      if (!raw.files.length && !folders2.length) return null;
-      raw.files.sort(byName);
-      folders2.sort(byName);
-      return { name: raw.name, path: raw.path, files: raw.files, folders: folders2 };
-    }
-    const folders = [];
-    for (const child of root.sub) {
-      const pruned = prune(child);
-      if (pruned) folders.push(pruned);
-    }
-    root.files.sort(byName);
-    folders.sort(byName);
-    return { rootFiles: root.files, folders, truncated, scannedFolders };
-  }
-
-  // panel/main.ts
+  // editor/main.ts
   var SHARE_PAGE_DATA_ID = "oc-share-page";
   var SHARE_PAGE_ROOT_ID = "oc-share-root";
   var PAGE_TITLE = "OpenUI designer preview";
-  var STARTER = 'root = Stack([card])\ncard = Card("Hello", [Text("Edit me, then switch to Preview.")])\n';
   function escapeHtml(v2) {
     return String(v2 ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
@@ -3090,19 +3001,8 @@ ${GUEST_UI_LOOK_CSS}`;
   var srcEl = document.getElementById("src");
   var statusEl = document.getElementById("status");
   var framesEl = document.getElementById("frames");
-  var toggleExplorerBtn = document.getElementById("toggle-explorer");
-  var viewPreviewBtn = document.getElementById("view-preview");
-  var viewEditBtn = document.getElementById("view-edit");
-  var explorerEl = document.getElementById("explorer");
   var panelSource = document.getElementById("panel-source");
   var panelPreview = document.getElementById("panel-preview");
-  var loadedPathEl = document.getElementById("loaded-path");
-  var saveBtn = document.getElementById("save");
-  var templateTreeEl = document.getElementById("template-tree");
-  var templatesStatusEl = document.getElementById("templates-status");
-  var templateSearchEl = document.getElementById("template-search");
-  var loadedPath = null;
-  var currentDirectory = null;
   var isFileSurface = false;
   var fileSurfaceRegistered = false;
   var fileReadOnly = false;
@@ -3130,12 +3030,10 @@ ${GUEST_UI_LOOK_CSS}`;
       }, 2e3);
     }
   }
-  var currentView = "source";
+  var currentView = "preview";
   function setView(which, skipRender) {
     currentView = which;
     const preview = which === "preview";
-    viewPreviewBtn.setAttribute("aria-pressed", String(preview));
-    viewEditBtn.setAttribute("aria-pressed", String(!preview));
     panelSource.hidden = preview;
     panelPreview.hidden = !preview;
     if (preview) {
@@ -3150,16 +3048,6 @@ ${GUEST_UI_LOOK_CSS}`;
     setView("preview", true);
     render(true);
   }
-  viewPreviewBtn.addEventListener("click", () => setView("preview"));
-  viewEditBtn.addEventListener("click", () => setView("source", true));
-  var explorerOpen = !(window.matchMedia && window.matchMedia("(max-width: 500px)").matches);
-  function setExplorerOpen(open) {
-    explorerOpen = open;
-    explorerEl.hidden = !open;
-    toggleExplorerBtn.setAttribute("aria-pressed", String(open));
-    if (open) void refreshTemplates(false);
-  }
-  toggleExplorerBtn.addEventListener("click", () => setExplorerOpen(!explorerOpen));
   document.addEventListener("keydown", (e) => {
     if (!(e.ctrlKey || e.metaKey)) return;
     if (e.key === "1") {
@@ -3168,12 +3056,6 @@ ${GUEST_UI_LOOK_CSS}`;
     } else if (e.key === "2") {
       e.preventDefault();
       setView("preview");
-    } else if (e.key === "3") {
-      e.preventDefault();
-      setExplorerOpen(!explorerOpen);
-    } else if ((e.key === "s" || e.key === "S") && loadedPath && !isFileSurface) {
-      e.preventDefault();
-      void saveLoadedFile();
     }
   });
   function scrollPreviewByKey(key, formTarget) {
@@ -3497,7 +3379,6 @@ ${GUEST_UI_LOOK_CSS}`;
       render();
     }, 800);
   }
-  document.getElementById("render").addEventListener("click", showPreview);
   function reportFileEdit() {
     if (isFileSurface && fileTracker && host && !fileReadOnly) {
       host.reportFileChange(fileTracker.observe(contentVersion(srcEl.value)));
@@ -3523,98 +3404,10 @@ ${GUEST_UI_LOOK_CSS}`;
       reportFileEdit();
     }
   });
-  document.getElementById("copy").addEventListener("click", () => {
-    function done() {
-      setStatus("Source copied.");
-    }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(srcEl.value).then(done, () => {
-        srcEl.select();
-        document.execCommand("copy");
-        done();
-      });
-    } else {
-      srcEl.select();
-      document.execCommand("copy");
-      done();
-    }
-  });
-  document.getElementById("download").addEventListener("click", () => {
-    const blob = new Blob([srcEl.value], { type: "text/plain;charset=utf-8" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "openui-source" + (isSingleProgram(srcEl.value) ? ".openui.txt" : ".md");
-    a.click();
-    setTimeout(() => {
-      URL.revokeObjectURL(a.href);
-    }, 1e3);
-  });
   window.addEventListener("resize", () => {
-  });
-  function normalizeGuestPath(path) {
-    return path.replace(/\\/g, "/");
-  }
-  function errorText2(e) {
-    if (e instanceof Error) {
-      const code = e.code;
-      return typeof code === "string" && code ? code + ": " + e.message : e.message;
-    }
-    return String(e);
-  }
-  function isLoadedFile(path) {
-    return loadedPath !== null && (loadedPath === path || loadedPath.endsWith("/" + path));
-  }
-  function setLoadedPath(path) {
-    loadedPath = path;
-    loadedPathEl.textContent = path ?? "";
-    loadedPathEl.title = path ?? "";
-    loadedPathEl.hidden = !path || isFileSurface;
-    saveBtn.hidden = !path || isFileSurface;
-    templateTreeEl.querySelectorAll("button.tree-file").forEach((b) => {
-      b.setAttribute("aria-current", String(!!b.dataset.path && isLoadedFile(b.dataset.path)));
-    });
-  }
-  async function loadFileIntoPanel(rawPath) {
-    const path = normalizeGuestPath(rawPath);
-    if (!host) {
-      setStatus("Files need the OpenChamber host; this preview has none.", true);
-      return;
-    }
-    try {
-      const result = await host.readFile(path);
-      srcEl.value = result.content;
-      setLoadedPath(path);
-      dirty = true;
-      if (window.matchMedia && window.matchMedia("(max-width: 500px)").matches) setExplorerOpen(false);
-      showPreview();
-    } catch (e) {
-      setStatus("Could not read " + path + ": " + errorText2(e), true);
-    }
-  }
-  async function saveLoadedFile() {
-    if (!host || !loadedPath || isFileSurface) return;
-    try {
-      await host.writeFile(loadedPath, srcEl.value);
-      setStatus("Saved " + loadedPath + ".");
-    } catch (e) {
-      setStatus("Save failed for " + loadedPath + ": " + errorText2(e), true);
-    }
-  }
-  saveBtn.addEventListener("click", () => {
-    void saveLoadedFile();
-  });
-  loadedPathEl.addEventListener("click", () => {
-    if (!loadedPath) return;
-    const done = () => setStatus("Path copied.");
-    if (host?.writeClipboard) host.writeClipboard(loadedPath).then(done, () => setStatus("Could not copy the path.", true));
-    else if (navigator.clipboard?.writeText) navigator.clipboard.writeText(loadedPath).then(done, () => setStatus("Could not copy the path.", true));
   });
   function enterFileSurface() {
     isFileSurface = true;
-    document.body.classList.add("oc-file-surface");
-    toggleExplorerBtn.hidden = true;
-    setExplorerOpen(false);
-    setLoadedPath(loadedPath);
     if (fileSurfaceRegistered || !host) return;
     fileSurfaceRegistered = true;
     host.onFileOpen((doc) => {
@@ -3626,7 +3419,6 @@ ${GUEST_UI_LOOK_CSS}`;
       srcEl.readOnly = doc.readOnly;
       fileTracker = createFileSaveTracker(contentVersion(doc.content));
       srcEl.value = doc.content;
-      setLoadedPath(normalizeGuestPath(doc.path));
       dirty = true;
       showPreview();
     });
@@ -3637,135 +3429,6 @@ ${GUEST_UI_LOOK_CSS}`;
       host.reportFileChange({ dirty: stillDirty, edited: false });
     });
   }
-  var templatesScannedFor = null;
-  var templatesScanning = false;
-  var lastScan = null;
-  function setTemplatesMessage(text) {
-    templatesStatusEl.textContent = text ?? "";
-    templatesStatusEl.hidden = !text;
-  }
-  function templateFileButton(file) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "tree-file";
-    btn.textContent = file.name;
-    btn.dataset.path = file.path;
-    btn.title = file.path;
-    btn.setAttribute("aria-current", String(isLoadedFile(file.path)));
-    btn.addEventListener("click", () => {
-      void loadFileIntoPanel(file.path);
-    });
-    return btn;
-  }
-  function folderListItem(folder) {
-    const li = document.createElement("li");
-    const ul = document.createElement("ul");
-    const label = document.createElement("button");
-    label.type = "button";
-    label.className = "tree-folder";
-    label.setAttribute("aria-expanded", "true");
-    const chevron = document.createElement("span");
-    chevron.className = "tree-chevron";
-    chevron.textContent = "\u25BE";
-    label.appendChild(chevron);
-    label.appendChild(document.createTextNode(folder.name));
-    label.addEventListener("click", () => {
-      const expanded = label.getAttribute("aria-expanded") !== "false";
-      label.setAttribute("aria-expanded", String(!expanded));
-      chevron.textContent = expanded ? "\u25B8" : "\u25BE";
-      ul.hidden = expanded;
-    });
-    li.appendChild(label);
-    folder.files.forEach((f) => {
-      const item = document.createElement("li");
-      item.appendChild(templateFileButton(f));
-      ul.appendChild(item);
-    });
-    folder.folders.forEach((sub) => ul.appendChild(folderListItem(sub)));
-    li.appendChild(ul);
-    return li;
-  }
-  function renderTemplateTree(rootFiles, folders, emptyText = "No *.template.md files found in this project. Name a file e.g. reply.template.md, then Refresh.") {
-    templateTreeEl.textContent = "";
-    if (!rootFiles.length && !folders.length) {
-      if (emptyText) {
-        const empty = document.createElement("p");
-        empty.className = "tree-empty";
-        empty.textContent = emptyText;
-        templateTreeEl.appendChild(empty);
-      }
-      return;
-    }
-    const ul = document.createElement("ul");
-    rootFiles.forEach((f) => {
-      const item = document.createElement("li");
-      item.appendChild(templateFileButton(f));
-      ul.appendChild(item);
-    });
-    folders.forEach((folder) => ul.appendChild(folderListItem(folder)));
-    templateTreeEl.appendChild(ul);
-  }
-  function filterFolder(folder, q) {
-    if (folder.name.toLowerCase().includes(q)) return folder;
-    const files = folder.files.filter((f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q));
-    const folders = [];
-    folder.folders.forEach((sub) => {
-      const kept = filterFolder(sub, q);
-      if (kept) folders.push(kept);
-    });
-    if (!files.length && !folders.length) return null;
-    return { name: folder.name, path: folder.path, files, folders };
-  }
-  function renderFilteredTemplates() {
-    if (!lastScan) return;
-    const q = templateSearchEl.value.trim().toLowerCase();
-    if (!q) {
-      renderTemplateTree(lastScan.rootFiles, lastScan.folders);
-      return;
-    }
-    const rootFiles = lastScan.rootFiles.filter((f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q));
-    const folders = [];
-    lastScan.folders.forEach((folder) => {
-      const kept = filterFolder(folder, q);
-      if (kept) folders.push(kept);
-    });
-    renderTemplateTree(rootFiles, folders, "No templates match \u201C" + templateSearchEl.value.trim() + "\u201D.");
-  }
-  templateSearchEl.addEventListener("input", renderFilteredTemplates);
-  async function refreshTemplates(force) {
-    if (templatesScanning) return;
-    if (!host) {
-      lastScan = null;
-      renderTemplateTree([], [], null);
-      setTemplatesMessage("Templates need the OpenChamber host; this preview has none.");
-      return;
-    }
-    if (currentDirectory === null) {
-      lastScan = null;
-      renderTemplateTree([], [], null);
-      setTemplatesMessage("No project is open. Open a project, then Refresh to look for *.template.md files.");
-      return;
-    }
-    if (!force && templatesScannedFor === currentDirectory) return;
-    templatesScanning = true;
-    setTemplatesMessage("Scanning the project for *.template.md files\u2026");
-    try {
-      const scan = await scanTemplates((path) => host.listDir(path));
-      templatesScannedFor = currentDirectory;
-      lastScan = scan;
-      renderFilteredTemplates();
-      setTemplatesMessage(scan.truncated ? "Scan stopped early (" + scan.scannedFolders + " folders reached the scan limits); showing what was found." : null);
-    } catch (e) {
-      lastScan = null;
-      renderTemplateTree([], [], null);
-      setTemplatesMessage("Could not list templates: " + errorText2(e) + ". Allow the files capability for this extension, then Refresh.");
-    } finally {
-      templatesScanning = false;
-    }
-  }
-  document.getElementById("templates-refresh").addEventListener("click", () => {
-    void refreshTemplates(true);
-  });
   var host = null;
   try {
     host = connectHost();
@@ -3783,33 +3446,9 @@ ${GUEST_UI_LOOK_CSS}`;
       const prevMode = hostMode;
       if (ctx?.theme?.mode === "light" || ctx?.theme?.mode === "dark") hostMode = ctx.theme.mode;
       if (ctx?.theme?.tokens) hostTokens = ctx.theme.tokens;
-      if (typeof ctx?.directory === "string" || ctx?.directory === null) {
-        const prevDirectory = currentDirectory;
-        currentDirectory = ctx.directory;
-        if (ctx.directory !== prevDirectory && ctx.directory !== null && explorerOpen) void refreshTemplates(false);
-      }
       if (bundle && hasRendered && (prevMode !== hostMode || prevCss !== tokenCssText())) render(true);
     });
-    host.onDirectory((directory) => {
-      const changed = directory !== currentDirectory;
-      currentDirectory = directory;
-      if (changed) {
-        setLoadedPath(null);
-        templatesScannedFor = null;
-        lastScan = null;
-        if (explorerOpen) void refreshTemplates(false);
-      }
-    });
-    host.onItem((item) => {
-      if (item?.kind === "file" && !item.isDirectory) {
-        const path = normalizeGuestPath(item.path);
-        if (path !== loadedPath) void loadFileIntoPanel(path);
-      }
-    });
   }
-  explorerEl.hidden = !explorerOpen;
-  toggleExplorerBtn.setAttribute("aria-pressed", String(explorerOpen));
-  srcEl.value = STARTER;
   fetch("share-document.js").then((r) => {
     if (!r.ok) throw new Error("share-document.js HTTP " + r.status);
     return r.text();

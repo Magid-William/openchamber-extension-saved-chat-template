@@ -1,9 +1,9 @@
 {
   "name": "openui-designer",
-  "version": "0.4.2",
-  "description": "OpenChamber extension: edit an openui-lang program or a full model response and preview it rendered by OpenChamber's own share renderer, in your current host theme.",
+  "version": "0.5.0",
+  "description": "OpenChamber extension: previews *.template.md files in Files with OpenChamber's own share renderer, in your current host theme.",
   "scripts": {
-    "build": "esbuild panel/main.ts --bundle --format=iife --platform=browser --target=es2020 --outfile=panel/main.js",
+    "build": "esbuild editor/main.ts --bundle --format=iife --platform=browser --target=es2020 --outfile=editor/main.js",
     "check": "openchamber-guest-check ."
   },
   "devDependencies": {
@@ -19,25 +19,12 @@
     "name": "OpenUI Designer",
     "icon": "palette",
     "contributes": {
-      "panel": {
-        "entry": "panel/index.html"
-      },
-      "capabilities": ["files"],
-      "actions": [
-        {
-          "id": "preview-in-openui-designer",
-          "label": "Preview in OpenUI Designer",
-          "icon": "eye",
-          "where": "file",
-          "mode": "open"
-        }
-      ],
       "fileEditors": [
         {
           "id": "template-preview",
           "title": "OpenUI Designer",
           "match": ["*.template.md"],
-          "entry": "panel/index.html",
+          "entry": "editor/index.html",
           "content": "text"
         }
       ]

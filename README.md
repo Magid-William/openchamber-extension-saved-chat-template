@@ -1,22 +1,20 @@
 # OpenUI Designer
 
-OpenUI Designer shows a preview of OpenUI text in OpenChamber.
-You give text to the panel. The panel shows the result.
+OpenUI Designer shows a preview of a template file in OpenChamber Files.
+You open a `.template.md` file. Files shows the result.
 
-![OpenUI Designer shows a lesson preview](docs/preview.png)
+![OpenUI Designer shows a template preview in Files](docs/preview.png)
 
 # Why?
 
 An agent can write an OpenUI block as text.
 Text alone does not show the final layout.
 You must use the text first to see errors in layout or in content.
-This panel shows the result in OpenChamber.
-You paste a program or a response in the panel.
-The panel shows the blocks and diagrams as in chat.
+This extension shows the result in Files.
+It shows the blocks and diagrams as in chat.
 You can fix the text and see the new result at once.
 Lesson authors can test a lesson block before a student sees it.
 You can also test a normal model response.
-Copy or download the corrected text after the test.
 
 # Templates in Files
 
@@ -26,14 +24,9 @@ The file is normal Markdown in every other tool.
 
 Open a `.template.md` file in Files.
 OpenChamber shows the OpenUI Designer preview in place of its own preview.
-Use the Preview button in the panel to switch between the preview and the source text.
-Edit the source and save with Cmd/Ctrl+S, or let auto-save save for you.
-Use the eye button at the top of Files to switch to the host source view.
+Use the eye button at the top of Files to switch between the preview and the source text.
 Your edits move with you.
-
-The panel also has a template explorer.
-It lists only `.template.md` files and the folders that contain them.
-Use a file's More actions menu in Files, and select Preview in OpenUI Designer, to open the file in the panel.
+Edit the source and save with Cmd/Ctrl+S, or let auto-save save for you.
 
 ## Contents
 
@@ -52,7 +45,7 @@ Use a file's More actions menu in Files, and select Preview in OpenUI Designer, 
 4. Select Add.
 5. Enter this git address: `https://github.com/Magid-William/openui-designer.git`
 6. Confirm the install.
-7. Select the OpenUI Designer icon to open the panel.
+7. Open a `.template.md` file in Files. Confirm that you see its preview.
 
 You can also use a local folder.
 Clone the repository to get the folder.
@@ -74,7 +67,7 @@ Do these steps:
 4. Run: npm run build
 5. Open Settings, then Extensions, then Add in OpenChamber.
 6. Select the local path as the extension folder.
-7. Open the panel. Confirm that you see the starter preview.
+7. Open a .template.md file in Files. Confirm that you see its preview.
 
 If you cannot operate the app interface, stop at step 4.
 Ask the user to do steps 5 to 7.
@@ -85,6 +78,6 @@ Do not delete user files.
 
 You may use this project under the MIT License.
 See the LICENSE file for the full text.
-The file `panel/share-document.js` comes from the OpenChamber project.
+The file `editor/share-document.js` comes from the OpenChamber project.
 Bohdan Triapitsyn holds the copyright for that file.
 The MIT License also applies to that file.

@@ -1,38 +1,25 @@
 # OpenUI Designer
 
-See your template come to life.
-Right in Files.
-Just open the file.
+Save a chat reply in a file.
+Later, ask the model to use it again.
+Replies become predictable.
+Good for forms. Good for any set reply.
+Take your time. Fix it. Perfect it.
+Then point your agent at it.
 
-> Close, not exact.
-> Chat may look different.
-> If it must be right, check it in chat.
+> The preview is not 100% like chat.
+> But it is good enough.
 
 ![Preview of a template file](docs/chat-snapshot.png)
 
 ## What it does
 
-Open a file named like this:
-`lesson.template.md`
-
-You see it drawn.
-Text. Pictures. Boxes. Charts.
-
-Press the eye.
-You see the text again.
-
-Change the text.
-You see the change.
-It saves for you.
-
-## Good to know
-
-Close is not exact.
-Chat can look different.
-Some things may not show at all.
-Things from your other add-ons may be missing.
-If a thing cannot show, you get a clear note.
-No silent surprises.
+1. Ask your agent to save a reply as a template.
+   You need a skill for this.
+2. Open the file. See the preview.
+3. Ask for changes. Commit the changes.
+4. Ask your agent to use it as a skill.
+5. Ask for what you need. It follows the template.
 
 ## Try it
 

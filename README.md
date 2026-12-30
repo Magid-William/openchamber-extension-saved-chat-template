@@ -1,25 +1,23 @@
-# OpenUI Designer
+# Openchamber extension: Saved chat template
 
 Save a chat reply in a file.
-Later, ask the model to use it again.
-Replies become predictable.
-Good for forms. Good for any set reply.
-Take your time. Fix it. Perfect it.
-Then point your agent at it.
+Later, ask the model to use it again when replying to you.  
+Replies become predictable. 
+Good for forms. 
+Take your time to Perfect it.
+Then point your agent at it to use it when replying to you.
 
 > The preview is not 100% like chat.
-> But it is good enough.
+> But it is good approximation,.
 
 ![Preview of a template file](docs/chat-snapshot.png)
 
 ## What it does
 
 1. Ask your agent to save a reply as a template.
-   You need a skill for this.
-2. Open the file. See the preview.
-3. Ask for changes. Commit the changes.
-4. Ask your agent to use it as a skill.
-5. Ask for what you need. It follows the template.
+2. See it in the preview.
+3. Ask for changes. (Commit it in git when satisfied).
+4. Ask your agent to use it when responding as a skill or in a command for example.
 
 ## Try it
 

@@ -9,7 +9,7 @@ You open a `.template.md` file. Files shows the result.
 > Same-as-chat can only be promised when the app itself offers live chat
 > drawing to file previews. See [Preview limits](#preview-limits) below.
 
-![OpenUI Designer shows a template preview in Files](docs/preview.png)
+![OpenUI Designer shows a template preview in Files](docs/chat-snapshot.png)
 
 # Why?
 

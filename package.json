@@ -1,6 +1,6 @@
 {
   "name": "openui-designer",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "OpenChamber extension: previews *.template.md files in Files with a bundled snapshot of OpenChamber's share renderer (host 2.12.1), in your current host theme. Not a live chat clone: other extensions' chat blocks are not included.",
   "scripts": {
     "build": "esbuild editor/main.ts --bundle --format=iife --platform=browser --target=es2020 --outfile=editor/main.js",

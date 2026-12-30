@@ -43,7 +43,4 @@ See what shows.
 
 ## License
 
-Free to use. Copy it. Change it. Share it. Sell it.
-Just keep the copyright notices.
-No promises. No warranty.
-See the LICENSE file for the full text.
+MIT license, See the LICENSE file for the full text.
